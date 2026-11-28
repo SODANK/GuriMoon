@@ -1,5 +1,6 @@
-// Package contentpkg exports dungeons, mission templates, open-site spawners and the custom NPC
-// types they use as one portable file (.gmpkg), and installs such a file on another server.
+// Package contentpkg exports dungeons, mission templates, open-site spawners, agent LP-store
+// offers, dungeon editor prefabs and the custom NPC types they use as one portable file (.gmpkg),
+// and installs such a file on another server.
 // The format and install rules are described in docs/content-packages.md.
 package contentpkg
 
@@ -12,8 +13,14 @@ import (
 	"strings"
 )
 
-// FormatVersion is the package layout version written to manifest.json.
-const FormatVersion = 1
+// FormatVersion is the package layout version this server writes. Format 2 adds offers and
+// prefabs and no longer ships install.sql (a script inside a traded file is one a person might
+// run by hand); the SQL is generated locally from a checked package with cmd/contentpkg sql.
+// Format 1 packages, which always carry install.sql, are still read.
+const FormatVersion = 2
+
+// formatFor returns the format a package is written in.
+func formatFor(*Package) int { return FormatVersion }
 
 // ServerBuild names the client build the content was authored for.
 const ServerBuild = "RMR 2.10.3913"
@@ -44,6 +51,8 @@ type Package struct {
 	Dungeons []Dungeon
 	Missions []Row
 	Spawners []Row
+	Offers   []Offer
+	Prefabs  []Prefab
 	Types    []CustomType
 	// Readme is README.md, shown to the admin before install. Empty means no file.
 	Readme string
@@ -56,6 +65,20 @@ type Dungeon struct {
 	Objects  []Row `json:"objects"`
 	Loot     []Row `json:"loot"`
 	Triggers []Row `json:"triggers"`
+}
+
+// Offer is one agent LP-store offer with its reward and cost lines.
+type Offer struct {
+	Offer Row   `json:"offer"`
+	Items []Row `json:"items,omitempty"`
+}
+
+// Prefab is one dungeon editor prefab: its row, its balls with positions relative to their
+// centroid, and the balls' loot.
+type Prefab struct {
+	Prefab Row   `json:"prefab"`
+	Balls  []Row `json:"balls"`
+	Loot   []Row `json:"loot,omitempty"`
 }
 
 // CustomType is one custom NPC type: its invTypes row, attribute and effect rows, and the NPC
@@ -84,7 +107,7 @@ type Manifest struct {
 
 // ContentEntry lists one top-level item of the package.
 type ContentEntry struct {
-	Kind string `json:"kind"` // dungeon, mission, spawner or npc
+	Kind string `json:"kind"` // dungeon, mission, spawner, offer, prefab or npc
 	Key  string `json:"key"`
 	Name string `json:"name"`
 	File string `json:"file"`
@@ -93,11 +116,13 @@ type ContentEntry struct {
 // Requires lists the base game data the package refers to by ID. The importer checks each one
 // exists on the target server.
 type Requires struct {
-	Types    []BaseRef `json:"types,omitempty"`
-	Groups   []BaseRef `json:"groups,omitempty"`
-	Factions []BaseRef `json:"factions,omitempty"`
-	Stations []BaseRef `json:"stations,omitempty"`
-	Regions  []BaseRef `json:"regions,omitempty"`
+	Types        []BaseRef `json:"types,omitempty"`
+	Groups       []BaseRef `json:"groups,omitempty"`
+	Factions     []BaseRef `json:"factions,omitempty"`
+	Stations     []BaseRef `json:"stations,omitempty"`
+	Regions      []BaseRef `json:"regions,omitempty"`
+	Corporations []BaseRef `json:"corporations,omitempty"`
+	Divisions    []BaseRef `json:"divisions,omitempty"`
 }
 
 // BaseRef is a base-data ID with the name it had on the exporting server.
@@ -111,6 +136,13 @@ func (p *Package) Counts() map[string]int {
 	c := map[string]int{
 		"dungeons": len(p.Dungeons), "missions": len(p.Missions),
 		"spawners": len(p.Spawners), "npcs": len(p.Types),
+		"offers": len(p.Offers), "prefabs": len(p.Prefabs),
+	}
+	for _, o := range p.Offers {
+		c["offerItems"] += len(o.Items)
+	}
+	for _, pf := range p.Prefabs {
+		c["balls"] += len(pf.Balls)
 	}
 	for _, d := range p.Dungeons {
 		c["rooms"] += len(d.Rooms)

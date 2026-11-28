@@ -12,8 +12,9 @@ import (
 const bountyAttr = 481
 
 // review summarises what a package pays out, so the admin can spot an ISK or item faucet
-// before installing: the largest mission rewards, the highest custom NPC bounty, every item it
-// can hand out with its largest quantity, and how many live sites its spawners keep.
+// before installing: the largest mission rewards, the highest custom NPC bounty, the cheapest
+// offers, every item it can hand out with its largest quantity, and how many live sites its
+// spawners keep.
 func review(ctx context.Context, q queryer, p *Package) []string {
 	var out []string
 
@@ -71,6 +72,13 @@ func review(ctx context.Context, q queryer, p *Package) []string {
 		add(m["baseRewardItemTypeID"], m["baseRewardItemQty"])
 		add(m["bonusRewardItemTypeID"], m["bonusRewardItemQty"])
 	}
+	for _, o := range p.Offers {
+		for _, r := range o.Items {
+			if asString(r["role"]) == "reward" {
+				add(r["typeID"], r["quantity"])
+			}
+		}
+	}
 	if len(items) > 0 {
 		var ids []int64
 		pkgNames := map[string]string{}
@@ -102,6 +110,37 @@ func review(ctx context.Context, q queryer, p *Package) []string {
 			list = list[:show]
 		}
 		out = append(out, fmt.Sprintf("Items it can hand out (largest quantity): %s%s.", strings.Join(list, ", "), more))
+	}
+
+	if len(p.Offers) > 0 {
+		minLP, minISK := int64(-1), int64(-1)
+		var free []string
+		for _, o := range p.Offers {
+			lp, isk := intOf(o.Offer["lpCost"]), intOf(o.Offer["iskCost"])
+			if minLP < 0 || lp < minLP {
+				minLP = lp
+			}
+			if minISK < 0 || isk < minISK {
+				minISK = isk
+			}
+			costs, rewards := 0, 0
+			for _, r := range o.Items {
+				if asString(r["role"]) == "cost" {
+					costs++
+				} else {
+					rewards++
+				}
+			}
+			if lp == 0 && isk == 0 && costs == 0 && rewards > 0 {
+				free = append(free, asString(o.Offer["offerName"]))
+			}
+		}
+		out = append(out, fmt.Sprintf("%d offer(s); the lowest prices are %s LP and %s ISK.",
+			len(p.Offers), commas(minLP), commas(minISK)))
+		if len(free) > 0 {
+			sort.Strings(free)
+			out = append(out, fmt.Sprintf("Offers that hand out items for nothing (no LP, ISK or items taken): %s.", strings.Join(free, ", ")))
+		}
 	}
 
 	var sites int64

@@ -1,7 +1,7 @@
 package esp
 
-// Admin → Content Packages: export dungeons, mission templates, spawners and the custom NPCs
-// they use as one .gmpkg file, and install, upgrade or uninstall such files. The format and the
+// Admin → Content Packages: export dungeons, mission templates, spawners, agent offers, dungeon
+// editor prefabs and the custom NPCs they use as one .gmpkg file, and install, upgrade or uninstall such files. The format and the
 // install rules are in docs/content-packages.md; the work is done by package contentpkg.
 
 import (
@@ -95,7 +95,7 @@ func contentTypesChanged(ids []int64) {
 // contentExportForm is the export form as submitted, re-rendered after a preview.
 type contentExportForm struct {
 	Name, Version, Author, Description, Readme, UUID string
-	Dungeons, Missions, Spawners                     map[int64]bool
+	Dungeons, Missions, Spawners, Offers, Prefabs    map[int64]bool
 }
 
 func parseIDs(vals []string) []int64 {
@@ -142,7 +142,7 @@ func reportRows(rep *contentpkg.Report) []contentReportRow {
 		}
 	}
 	order := []string{"invTypes", "npc_loot_entries", "dunDungeons", "dunRooms", "dunObjects",
-		"dunObjectLoot", "dunTriggers", "missionTemplates", "dunSpawners"}
+		"dunObjectLoot", "dunTriggers", "missionTemplates", "dunSpawners", "agtOffers", "agtOfferItems", "dunPrefabs"}
 	var out []contentReportRow
 	for _, t := range order {
 		if tables[t] {
@@ -171,8 +171,10 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 	form.Dungeons = idSet(parseIDs(q["dungeon"]))
 	form.Missions = idSet(parseIDs(q["mission"]))
 	form.Spawners = idSet(parseIDs(q["spawner"]))
+	form.Offers = idSet(parseIDs(q["offer"]))
+	form.Prefabs = idSet(parseIDs(q["prefab"]))
 	tab := "export"
-	if len(form.Dungeons)+len(form.Missions)+len(form.Spawners) == 0 {
+	if len(form.Dungeons)+len(form.Missions)+len(form.Spawners)+len(form.Offers)+len(form.Prefabs) == 0 {
 		tab = q.Get("tab")
 	}
 	fail := func(err error) { data["Result"], data["ResultErr"] = "Error: "+err.Error(), true }
@@ -199,8 +201,11 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 					Dungeons: parseIDs(r.Form["dungeon"]),
 					Missions: parseIDs(r.Form["mission"]),
 					Spawners: parseIDs(r.Form["spawner"]),
+					Offers:   parseIDs(r.Form["offer"]),
+					Prefabs:  parseIDs(r.Form["prefab"]),
 				}
 				form.Dungeons, form.Missions, form.Spawners = idSet(sel.Dungeons), idSet(sel.Missions), idSet(sel.Spawners)
+				form.Offers, form.Prefabs = idSet(sel.Offers), idSet(sel.Prefabs)
 				opt := contentpkg.ExportOptions{
 					UUID: form.UUID, Name: form.Name, Version: form.Version, Author: form.Author,
 					Description: form.Description, Readme: form.Readme,
@@ -324,6 +329,8 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 		{"Dungeons", "dungeon", catalog.Dungeons, form.Dungeons},
 		{"Mission templates", "mission", catalog.Missions, form.Missions},
 		{"Spawners", "spawner", catalog.Spawners, form.Spawners},
+		{"Agent offers", "offer", catalog.Offers, form.Offers},
+		{"Prefabs", "prefab", catalog.Prefabs, form.Prefabs},
 	}
 	data["Installed"] = installed
 	data["Form"] = form

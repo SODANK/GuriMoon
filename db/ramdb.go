@@ -557,10 +557,13 @@ func GetAssemblyLinesSelectRegion(ctx context.Context, db *sql.DB, regionID int6
 	return makeRowset(assemblyLineCols, scanAssemblyLineRows(rows)), nil
 }
 
-// GetAssemblyLinesSelectChar returns assembly lines at a specific station.
+// GetAssemblyLinesSelectChar returns the Installations tab rows for one station: one
+// row per line type carrying its quantity, like the region and starbase answers. The
+// individual lines come from AssemblyLinesGet when an installation is selected.
 func GetAssemblyLinesSelectChar(ctx context.Context, db *sql.DB, stationID int64) (marshal.PyRep, error) {
 	rows, err := db.QueryContext(ctx, assemblyLineQuery+`
-		 WHERE al.containerID = ? AND `+clientAssemblyActivities, stationID)
+		 WHERE al.containerID = ? AND `+clientAssemblyActivities+`
+		 GROUP BY al.containerID, al.assemblyLineTypeID`, stationID)
 	if err != nil {
 		return makeRowset(assemblyLineCols, nil), fmt.Errorf("GetAssemblyLinesSelectChar: %w", err)
 	}

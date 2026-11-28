@@ -21,9 +21,11 @@ type Catalog struct {
 	Dungeons []CatalogItem
 	Missions []CatalogItem
 	Spawners []CatalogItem
+	Offers   []CatalogItem
+	Prefabs  []CatalogItem
 }
 
-// LoadCatalog reads the dungeons, mission templates and spawners on this server.
+// LoadCatalog reads the dungeons, mission templates, spawners, offers and prefabs on this server.
 func LoadCatalog(ctx context.Context, db *sql.DB) (*Catalog, error) {
 	owners := packageOwners(ctx, db)
 	c := &Catalog{}
@@ -51,6 +53,26 @@ func LoadCatalog(ctx context.Context, db *sql.DB) (*Catalog, error) {
 			SELECT s.spawnerID, s.name, COALESCE(d.dungeonVName, CONCAT('dungeon ', s.dungeonVID)), s.enabled
 			  FROM dunSpawners s LEFT JOIN dunDungeons d ON d.dungeonVID = s.dungeonVID
 			 ORDER BY s.name, s.spawnerID`); err != nil {
+			return nil, err
+		}
+	}
+	if tableExists(ctx, db, tOffer.name) {
+		if c.Offers, err = catalogQuery(ctx, db, owners[tOffer.name], `
+			SELECT o.offerID, o.offerName,
+			       CONCAT(o.lpCost, ' LP · ', o.iskCost, ' ISK · ',
+			              (SELECT COUNT(*) FROM agtOfferItems i WHERE i.offerID = o.offerID AND i.role = 'reward'), ' reward(s)'),
+			       o.enabled
+			  FROM agtOffers o
+			 ORDER BY o.offerName, o.offerID`); err != nil {
+			return nil, err
+		}
+	}
+	if tableExists(ctx, db, tPrefab.name) {
+		if c.Prefabs, err = catalogQuery(ctx, db, owners[tPrefab.name], `
+			SELECT p.prefabID, p.name,
+			       CONCAT(IF(p.category <> '', CONCAT(p.category, ' · '), ''), p.ballCount, ' ball(s)'), 1
+			  FROM dunPrefabs p
+			 ORDER BY p.category, p.name, p.prefabID`); err != nil {
 			return nil, err
 		}
 	}
@@ -86,7 +108,7 @@ func packageOwners(ctx context.Context, db *sql.DB) map[string]map[int64]string 
 	rows, err := db.QueryContext(ctx, `
 		SELECT r.tableName, r.rowID, p.name FROM contentPackageRows r
 		  JOIN contentPackages p ON p.pkgUUID = r.pkgUUID
-		 WHERE r.tableName IN ('dunDungeons', 'missionTemplates', 'dunSpawners')`)
+		 WHERE r.tableName IN ('dunDungeons', 'missionTemplates', 'dunSpawners', 'agtOffers', 'dunPrefabs')`)
 	if err != nil {
 		return out
 	}
@@ -123,13 +145,15 @@ func PackageOf(ctx context.Context, db *sql.DB, sel Selection) string {
 	add(tDungeon.name, sel.Dungeons)
 	add(tMission.name, sel.Missions)
 	add(tSpawner.name, sel.Spawners)
+	add(tOffer.name, sel.Offers)
+	add(tPrefab.name, sel.Prefabs)
 	rows, err := db.QueryContext(ctx, `SELECT pkgUUID, COUNT(*) FROM contentPackageRows WHERE `+
 		strings.Join(conds, " OR ")+` GROUP BY pkgUUID`)
 	if err != nil {
 		return ""
 	}
 	defer rows.Close()
-	want := len(sel.Dungeons) + len(sel.Missions) + len(sel.Spawners)
+	want := len(sel.Dungeons) + len(sel.Missions) + len(sel.Spawners) + len(sel.Offers) + len(sel.Prefabs)
 	var uuid string
 	n := 0
 	for rows.Next() {

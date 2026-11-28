@@ -15,8 +15,8 @@ type ImportOptions struct {
 	// DryRun runs the whole install inside a transaction and rolls it back, so the report shows
 	// exactly what would happen. Auto-increment counters still advance.
 	DryRun bool
-	// Disabled installs new mission templates and spawners with enabled = 0. Rows that replace
-	// an installed version keep their current enabled state.
+	// Disabled installs new mission templates, spawners and offers with enabled = 0. Rows that
+	// replace an installed version keep their current enabled state.
 	Disabled bool
 }
 
@@ -39,6 +39,9 @@ type Report struct {
 	TypeIDs  []int64
 	Dungeons []NamedID
 	Missions []NamedID
+	Spawners []NamedID
+	Offers   []NamedID
+	Prefabs  []NamedID
 }
 
 // NamedID is an installed row with its ID on this server.
@@ -105,6 +108,15 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	if err := EnsureTables(ctx, db); err != nil {
 		return nil, err
 	}
+	pkg = orderedPackage(pkg)
+	rep := newReport()
+	counters := counterSnapshot(ctx, db)
+	committed := false
+	defer func() {
+		if !committed {
+			restoreCounters(context.WithoutCancel(ctx), db, counters, rep)
+		}
+	}()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -112,7 +124,6 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	defer tx.Rollback()
 
 	m := pkg.Manifest
-	rep := newReport()
 	rep.UUID, rep.Name, rep.Version, rep.DryRun = m.UUID, m.Name, m.Version, opt.DryRun
 	im := &importer{
 		ctx: ctx, tx: tx, opt: opt, rep: rep,
@@ -176,7 +187,19 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	for _, r := range pkg.Spawners {
 		ov := im.enabledOverride(r.Key())
 		ov["lastDespawnAt"] = int64(0)
-		if _, err := im.putKeyed(tSpawner, r, ov); err != nil {
+		id, err := im.putKeyed(tSpawner, r, ov)
+		if err != nil {
+			return nil, err
+		}
+		rep.Spawners = append(rep.Spawners, NamedID{ID: id, Name: asString(r["name"])})
+	}
+	for _, o := range pkg.Offers {
+		if err := im.installOffer(o); err != nil {
+			return nil, err
+		}
+	}
+	for _, pf := range pkg.Prefabs {
+		if err := im.installPrefab(pf); err != nil {
 			return nil, err
 		}
 	}
@@ -198,11 +221,13 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	}
 	sort.Slice(rep.TypeIDs, func(i, j int) bool { return rep.TypeIDs[i] < rep.TypeIDs[j] })
 	if opt.DryRun {
+		// The deferred Rollback runs before the counter restore (defers run last-in first-out).
 		return rep, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	committed = true
 	return rep, nil
 }
 
@@ -265,6 +290,16 @@ func (im *importer) checkBase(pkg *Package) error {
 	check("faction", "chrFactions", "factionID", need.factions, "", "does not exist", req.Factions, "factionName")
 	check("station", "staStations", "stationID", need.stations, "", "does not exist", req.Stations, "stationName")
 	check("region", "mapRegions", "regionID", need.regions, "", "does not exist", req.Regions, "regionName")
+	check("corporation", "crpNPCCorporations", "corporationID", need.corporations, "", "is not an NPC corporation", nil, "")
+	check("division", "crpNPCDivisions", "divisionID", need.divisions, "", "does not exist", req.Divisions, "divisionName")
+	if len(req.Corporations) > 0 {
+		names := lookupNames(im.ctx, im.tx, "eveNames", "itemID", "itemName", sortedIDs(need.corporations))
+		for _, r := range req.Corporations {
+			if name, ok := names[r.ID]; ok && r.Name != "" && name != r.Name {
+				im.rep.warn("corporation %d is %q here but %q in the package", r.ID, name, r.Name)
+			}
+		}
+	}
 
 	attrs, effects, graphics, icons := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
 	for _, ct := range pkg.Types {
@@ -606,6 +641,54 @@ func (im *importer) installDungeon(d Dungeon) error {
 	return nil
 }
 
+// installOffer writes an offer and replaces its reward and cost lines.
+func (im *importer) installOffer(o Offer) error {
+	id, err := im.putKeyed(tOffer, o.Offer, im.enabledOverride(o.Offer.Key()))
+	if err != nil {
+		return err
+	}
+	im.rep.Offers = append(im.rep.Offers, NamedID{ID: id, Name: asString(o.Offer["offerName"])})
+	// Lines added to a replaced offer by hand would double the package's own.
+	if _, err := im.tx.ExecContext(im.ctx, `DELETE FROM agtOfferItems WHERE offerID = ?`, id); err != nil {
+		return fmt.Errorf("clear offer items: %w", err)
+	}
+	for _, r := range o.Items {
+		if _, err := im.insert(tOfferItem, r, 0, nil); err != nil {
+			return err
+		}
+	}
+	if _, replaced := im.prev[o.Offer.Key()]; replaced {
+		im.rep.Updated[tOfferItem.name] += len(o.Items)
+	} else {
+		im.rep.Created[tOfferItem.name] += len(o.Items)
+	}
+	return nil
+}
+
+// installPrefab writes a prefab, its balls folded back into the stored data list.
+func (im *importer) installPrefab(pf Prefab) error {
+	var sb strings.Builder
+	for _, part := range prefabBlob(pf) {
+		if part.key == "" {
+			sb.WriteString(part.lit)
+			continue
+		}
+		id, ok := im.ids[part.key]
+		if !ok {
+			return fmt.Errorf("prefab %s uses %s, which is not installed", pf.Prefab.Key(), part.key)
+		}
+		sb.WriteString(strconv.FormatInt(id, 10))
+	}
+	id, err := im.putKeyed(tPrefab, pf.Prefab, map[string]any{
+		"ballCount": int64(len(pf.Balls)), "data": sb.String(),
+	})
+	if err != nil {
+		return err
+	}
+	im.rep.Prefabs = append(im.rep.Prefabs, NamedID{ID: id, Name: asString(pf.Prefab["name"])})
+	return nil
+}
+
 // writeRegistry records the package and the row ID every key got.
 func (im *importer) writeRegistry(pkg *Package) error {
 	m := pkg.Manifest
@@ -795,7 +878,12 @@ func deleteRows(ctx context.Context, q queryer, rows map[string]prevRow, own own
 			return nil, err
 		}
 	}
-	for _, t := range []*tableSpec{tMission, tSpawner} {
+	if ids := byTable[tOffer.name]; len(ids) > 0 {
+		if err := exec("offer items", "DELETE FROM agtOfferItems WHERE offerID IN ("+idList(ids)+")"); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range []*tableSpec{tMission, tSpawner, tOffer, tPrefab} {
 		if ids := byTable[t.name]; len(ids) > 0 {
 			if err := exec(t.name, "DELETE FROM "+t.name+" WHERE "+t.pk+" IN ("+idList(ids)+")"); err != nil {
 				return nil, err
@@ -827,6 +915,7 @@ var typeUses = []struct{ table, col string }{
 	{"missionTemplates", "courierTypeID"}, {"missionTemplates", "tradeTypeID"},
 	{"missionTemplates", "miningTypeID"}, {"missionTemplates", "baseRewardItemTypeID"},
 	{"missionTemplates", "bonusRewardItemTypeID"},
+	{"agtOfferItems", "typeID"},
 }
 
 // dropUnusedTypes deletes custom types with their attributes, effects and loot. A type still
@@ -845,6 +934,9 @@ func dropUnusedTypes(ctx context.Context, q queryer, ids []int64, rep *Report) e
 			if n > 0 {
 				uses = append(uses, fmt.Sprintf("%d %s row(s)", n, u.table))
 			}
+		}
+		if n := prefabUses(ctx, q, id); n > 0 {
+			uses = append(uses, fmt.Sprintf("%d dunPrefabs row(s)", n))
 		}
 		if len(uses) > 0 {
 			rep.Removed[tType.name]--
@@ -865,6 +957,29 @@ func dropUnusedTypes(ctx context.Context, q queryer, ids []int64, rep *Report) e
 		rep.TypeIDs = append(rep.TypeIDs, id)
 	}
 	return nil
+}
+
+// prefabUses counts the stored prefabs that place or drop typeID. Prefab data is a JSON list,
+// so a LIKE narrows the rows and prefabUsesType confirms the match.
+func prefabUses(ctx context.Context, q queryer, typeID int64) int {
+	if !tableExists(ctx, q, tPrefab.name) {
+		return 0
+	}
+	id := strconv.FormatInt(typeID, 10)
+	rows, err := q.QueryContext(ctx, `SELECT data FROM dunPrefabs WHERE data LIKE ? OR data LIKE ?`,
+		`%"typeID":`+id+`%`, `%"itemTypeID":`+id+`%`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var data string
+		if rows.Scan(&data) == nil && prefabUsesType(data, typeID) {
+			n++
+		}
+	}
+	return n
 }
 
 // liveDungeonUse returns an error naming the dungeons that players are in right now.

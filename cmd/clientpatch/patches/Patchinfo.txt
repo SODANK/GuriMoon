@@ -1,0 +1,76 @@
+GuriMoon client patches
+=======================
+
+These are optional Python scripts for the RMR client. The server does NOT send
+them; nothing here runs unless you install it into your client folder. The
+server works fine without them -- they only fix or extend client-side UI.
+
+Only the *.py files in this folder are embedded into the clientpatch tool
+(//go:embed patches/*.py). This text file is documentation only.
+
+
+How they work
+-------------
+- `clientpatch -apply` copies each patch to:
+      <client>\script\gurimoon_<name>.py
+- It adds a marked block to <client>\script\my_autoexec.py that runs each
+  patch with ExecFile(...), wrapped in try/except so one broken patch does not
+  stop the others. The original my_autoexec.py is backed up once to
+  my_autoexec.py.pre-gurimoon.
+- The client's own script\sys\autoexec.py runs my_autoexec.py at client
+  startup, so patches load when the client launches (not when it connects).
+- If a patch fails, the client log shows:
+      >>> ERROR: GuriMoon patch <name> could not be run
+  followed by a traceback.
+
+
+Usage (run from the repo root, C:\GuriMoon)
+-------------------------------------------
+Dry run -- shows what would change, writes nothing:
+    go run ./cmd/clientpatch
+
+Install or update all patches:
+    go run ./cmd/clientpatch -apply
+
+Remove all patches and the my_autoexec.py block:
+    go run ./cmd/clientpatch -uninstall -apply
+
+Options:
+    -client <dir>    client folder (default: esp.clientPath in config.json)
+    -config <path>   config file to read esp.clientPath from (default: config.json)
+
+Restart the client after installing, updating or removing patches.
+Re-run -apply whenever a patch here is added or changed; files that are
+already current are reported as "is current" and left alone.
+
+
+The patches
+-----------
+asteroidlock.py
+    Keeps svc.bracket's asteroid bracket on screen while you are locking an
+    asteroid, instead of it disappearing during the lock.
+
+bountyportraits.py
+    Lets a docked client render the faces shown in the Most Wanted (bounty)
+    list. Server side: server/charmgr/portraitjobs.go.
+
+contextmenu.py
+    Fills in the market and corporation entries in info-window arrow menus,
+    which otherwise open empty.
+
+industry.py
+    Science & Industry fixes: adds the Corp Blueprints division combo when
+    using the Query role; Pick Blueprint lists blueprints without needing an
+    installation selected first; filter bars no longer stack up each time the
+    window is reopened.
+
+jukebox.py
+    Adds music tracks to the jukebox that the client's inflight.m3u playlist
+    leaves out. (I.E Combat Music)
+
+
+Adding a new patch
+------------------
+Drop a <name>.py file in this folder (Python 2.3, runs in my_autoexec.py's
+globals), add a line for it to the doc comment in cmd/clientpatch/main.go and
+to this file, then run `go run ./cmd/clientpatch -apply`.

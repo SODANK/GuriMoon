@@ -26,17 +26,23 @@ const (
 	maxAttrsPerType   = 400
 	maxEffectsPerType = 100
 	maxLootPerType    = 200
+	maxOffers         = 500
+	maxItemsPerOffer  = 100
+	maxPrefabs        = 200
+	maxBallsPerPrefab = 1000
+	maxLootPerPrefab  = 2000
 )
 
 var (
 	versionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$`)
-	filePattern    = regexp.MustCompile(`^(dungeons|missions|spawners|npcs)/[a-z0-9][a-z0-9_-]{0,79}\.json$`)
+	filePattern    = regexp.MustCompile(`^(dungeons|missions|spawners|offers|prefabs|npcs)/[a-z0-9][a-z0-9_-]{0,79}\.json$`)
 	idListPattern  = regexp.MustCompile(`^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*$`)
 	intPattern     = regexp.MustCompile(`^-?[0-9]{1,19}$`)
 )
 
 // kindFolder maps a content kind to its folder in the zip.
-var kindFolder = map[string]string{"npc": "npcs", "dungeon": "dungeons", "mission": "missions", "spawner": "spawners"}
+var kindFolder = map[string]string{"npc": "npcs", "dungeon": "dungeons", "mission": "missions", "spawner": "spawners",
+	"offer": "offers", "prefab": "prefabs"}
 
 // Problems is the list of reasons a package was rejected.
 type Problems []string
@@ -101,6 +107,15 @@ func validate(p *Package) (map[string]*tableSpec, error) {
 	}
 	for _, r := range p.Spawners {
 		v.register(tSpawner, r, "")
+	}
+	for _, o := range p.Offers {
+		v.register(tOffer, o.Offer, "")
+	}
+	for _, pf := range p.Prefabs {
+		pk := v.register(tPrefab, pf.Prefab, "")
+		for _, r := range pf.Balls {
+			v.register(tBall, r, pk)
+		}
 	}
 	if len(v.problems) > 0 {
 		return nil, v.problems
@@ -211,6 +226,36 @@ func validate(p *Package) (map[string]*tableSpec, error) {
 			v.fail("%s: secMin is above secMax", r.Key())
 		}
 	}
+	for _, o := range p.Offers {
+		ok := o.Offer.Key()
+		v.row(tOffer, o.Offer, "", ok)
+		for _, r := range o.Items {
+			v.row(tOfferItem, r, ok, ok)
+		}
+	}
+	for _, pf := range p.Prefabs {
+		pk := pf.Prefab.Key()
+		v.row(tPrefab, pf.Prefab, "", pk)
+		for _, r := range pf.Balls {
+			v.row(tBall, r, pk, pk)
+			if refKey(r["leashObjectID"]) == r.Key() {
+				v.fail("%s: a ball cannot be leashed to itself", r.Key())
+			}
+			if lo, hi := r["lootMinDrops"], r["lootMaxDrops"]; lo != nil && hi != nil && intOf(lo) > intOf(hi) {
+				v.fail("%s: lootMinDrops is above lootMaxDrops", r.Key())
+			}
+		}
+		pairs := map[string]bool{}
+		for _, r := range pf.Loot {
+			v.row(tPrefabLoot, r, pk, pk)
+			v.qtyWindow(r)
+			pair := asString(r["objectID"]) + "/" + asString(r["itemTypeID"])
+			if pairs[pair] {
+				v.fail("%s: ball %s lists item %s twice", pk, asString(r["objectID"]), asString(r["itemTypeID"]))
+			}
+			pairs[pair] = true
+		}
+	}
 	if len(v.problems) == 0 {
 		v.contents(p)
 		v.requires(p)
@@ -224,8 +269,11 @@ func validate(p *Package) (map[string]*tableSpec, error) {
 // manifest checks the manifest's own fields.
 func (v *validator) manifest(p *Package) {
 	m := p.Manifest
-	if m.Format != FormatVersion {
-		v.fail("format %d is not supported; this server reads format %d", m.Format, FormatVersion)
+	switch {
+	case m.Format < 1 || m.Format > FormatVersion:
+		v.fail("format %d is not supported; this server reads formats 1 to %d", m.Format, FormatVersion)
+	case m.Format == 1 && (len(p.Offers) > 0 || len(p.Prefabs) > 0):
+		v.fail("a format 1 package cannot hold offers or prefabs")
 	}
 	if !validUUID(m.UUID) {
 		v.fail("uuid %q is not a lower-case UUID", m.UUID)
@@ -282,8 +330,21 @@ func (v *validator) counts(p *Package) {
 			v.fail("%d %s, more than the %d allowed", n, what, max)
 		}
 	}
-	if len(p.Dungeons)+len(p.Missions)+len(p.Spawners) == 0 {
-		v.fail("holds no dungeon, mission or spawner")
+	if len(p.Dungeons)+len(p.Missions)+len(p.Spawners)+len(p.Offers)+len(p.Prefabs) == 0 {
+		v.fail("holds no dungeon, mission, spawner, offer or prefab")
+	}
+	limit("offers", len(p.Offers), maxOffers)
+	limit("prefabs", len(p.Prefabs), maxPrefabs)
+	for _, o := range p.Offers {
+		limit(o.Offer.Key()+" items", len(o.Items), maxItemsPerOffer)
+	}
+	for _, pf := range p.Prefabs {
+		name := pf.Prefab.Key()
+		limit(name+" balls", len(pf.Balls), maxBallsPerPrefab)
+		limit(name+" loot rows", len(pf.Loot), maxLootPerPrefab)
+		if len(pf.Balls) == 0 {
+			v.fail("prefab %s has no balls", name)
+		}
 	}
 	limit("dungeons", len(p.Dungeons), maxDungeons)
 	limit("missions", len(p.Missions), maxMissions)
@@ -409,6 +470,9 @@ func (v *validator) value(c colDef, val any, parent, unit, self string) string {
 		if c.check != nil && !c.check(s) {
 			return fmt.Sprintf("%q is not in the expected form", s)
 		}
+		if msg := markupProblem(s); msg != "" {
+			return msg
+		}
 	case kEnum:
 		s, ok := val.(string)
 		if !ok {
@@ -504,6 +568,12 @@ func (v *validator) contents(p *Package) {
 	for _, r := range p.Spawners {
 		want["spawner/"+r.Key()] = asString(r["name"])
 	}
+	for _, o := range p.Offers {
+		want["offer/"+o.Offer.Key()] = asString(o.Offer["offerName"])
+	}
+	for _, pf := range p.Prefabs {
+		want["prefab/"+pf.Prefab.Key()] = asString(pf.Prefab["name"])
+	}
 	seen := map[string]bool{}
 	files := map[string]bool{}
 	for _, c := range p.Manifest.Contents {
@@ -559,16 +629,19 @@ func (v *validator) requires(p *Package) {
 	check("faction", r.Factions, need.factions)
 	check("station", r.Stations, need.stations)
 	check("region", r.Regions, need.regions)
+	check("corporation", r.Corporations, need.corporations)
+	check("division", r.Divisions, need.divisions)
 }
 
 // baseNeeds is the base data a package's rows refer to.
 type baseNeeds struct {
-	types, groups, factions, stations, regions map[int64]bool
+	types, groups, factions, stations, regions, corporations, divisions map[int64]bool
 }
 
 // computeRequires collects every base-data ID the rows use.
 func computeRequires(p *Package) baseNeeds {
-	n := baseNeeds{map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}}
+	n := baseNeeds{map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{}, map[int64]bool{},
+		map[int64]bool{}, map[int64]bool{}}
 	add := func(set map[int64]bool, val any) {
 		if id, ok := intValue(val); ok && id > 0 {
 			set[id] = true
@@ -607,6 +680,23 @@ func computeRequires(p *Package) baseNeeds {
 	for _, s := range p.Spawners {
 		for _, id := range splitIDs(asString(s["regionIDs"])) {
 			n.regions[id] = true
+		}
+	}
+	for _, o := range p.Offers {
+		types(tOfferItem, o.Items...)
+		add(n.corporations, o.Offer["corporationID"])
+		for _, id := range splitIDs(asString(o.Offer["allowedFactions"])) {
+			n.factions[id] = true
+		}
+		for _, id := range splitIDs(asString(o.Offer["allowedDivisions"])) {
+			n.divisions[id] = true
+		}
+	}
+	for _, pf := range p.Prefabs {
+		types(tBall, pf.Balls...)
+		types(tPrefabLoot, pf.Loot...)
+		for _, b := range pf.Balls {
+			add(n.factions, b["npcFactionID"])
 		}
 	}
 	return n

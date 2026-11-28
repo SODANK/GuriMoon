@@ -265,8 +265,75 @@ var (
 	}}
 )
 
+// Agent LP-store offers and their reward and cost lines (db/offerdb.go). Items are child rows of
+// their offer, rewritten as a whole on upgrade, so they carry no key.
+var (
+	tOffer = &tableSpec{name: "agtOffers", pk: "offerID", prefix: "a", ignore: []string{"agentID"}, cols: []colDef{
+		textCol("offerName", 255).must(),
+		longText("description", textLimit).orNull(),
+		intCol("corporationID", 0, maxInt32).orNull(),
+		colDef{name: "allowedFactions", kind: kIDList, size: 255, null: true},
+		colDef{name: "allowedDivisions", kind: kIDList, size: 255, null: true},
+		intCol("lpCost", 0, maxInt32),
+		intCol("iskCost", 0, maxISK),
+		floatCol("minStanding", -10, 10),
+		intCol("expiresDays", 0, 3650),
+		boolCol("enabled"),
+	}}
+	tOfferItem = &tableSpec{name: "agtOfferItems", ignore: []string{"entryID"}, cols: []colDef{
+		refCol("offerID", "a", scopeParent).must(),
+		enumCol("role", "reward", "cost").must(),
+		typeCol("typeID").must(),
+		intCol("quantity", 1, maxInt32),
+		textCol("extraInfo", 255).orNull(),
+	}}
+)
+
+// Dungeon editor prefabs (db/dunprefabdb.go). The server keeps a prefab as one dunPrefabs row
+// whose data column is a JSON list of balls; a package carries the balls as rows of the
+// dunObjects format instead, so they are checked like any other row and custom types in them
+// are remapped. prefabBalls and prefabLoot are not tables: install folds them back into data.
+var (
+	tPrefab = &tableSpec{name: "dunPrefabs", pk: "prefabID", prefix: "p",
+		ignore: []string{"ballCount", "createdAt", "data"},
+		cols: []colDef{
+			textCol("name", 100).must(),
+			textCol("category", 64),
+		}}
+	tBall       = &tableSpec{name: "prefabBalls", pk: "objectID", prefix: "b", cols: ballCols()}
+	tPrefabLoot = &tableSpec{name: "prefabLoot", cols: []colDef{
+		refCol("objectID", "b", scopeUnit).must(),
+		typeCol("itemTypeID").must(),
+		intCol("minQty", 0, maxQty),
+		intCol("maxQty", 0, maxQty),
+		floatCol("dropChance", 0, 1),
+	}}
+)
+
+// ballCols is a prefab ball's columns: every dunObjects column but its room, the leash pointing
+// at a ball of the same prefab, and the type facts the editor draws the ghost with.
+func ballCols() []colDef {
+	var out []colDef
+	for _, c := range tObject.cols {
+		switch c.name {
+		case "roomID":
+		case "leashObjectID":
+			out = append(out, refCol("leashObjectID", "b", scopeUnit).noneZero())
+		default:
+			out = append(out, c)
+		}
+	}
+	return append(out,
+		textCol("typeName", 255).orNull(),
+		intCol("categoryID", 0, maxInt32),
+		intCol("groupID", 0, maxInt32),
+		floatCol("typeRadius", 0, 1e8),
+	)
+}
+
 // keyedTables lists every table whose rows get a package key.
-var keyedTables = []*tableSpec{tType, tNPCLoot, tDungeon, tRoom, tObject, tObjLoot, tTrigger, tMission, tSpawner}
+var keyedTables = []*tableSpec{tType, tNPCLoot, tDungeon, tRoom, tObject, tObjLoot, tTrigger, tMission, tSpawner,
+	tOffer, tPrefab, tBall}
 
 // specByName finds a keyed table by name.
 func specByName(name string) *tableSpec {

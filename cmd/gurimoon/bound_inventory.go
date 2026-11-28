@@ -21,10 +21,26 @@ import (
 // boundListStations handles the bound call "ListStations".
 func boundListStations(cc *callCtx) error {
 	c, addr, pkt, accountID, charID, sqldb := cc.c, cc.addr, cc.pkt, cc.accountID, cc.charID, cc.sqldb
-	// invbroker/assetSvc bound: ListStations() → util.Rowset{stationID, itemCount}.
-	log.Printf("[%s] bound.ListStations charID=%d sqldb=%v", addr, charID, sqldb != nil)
+	// invbroker/assetSvc bound: ListStations(blueprintOnly=0, isCorp=0) → util.Rowset
+	// {stationID, itemCount, blueprintCount}. isCorp=1 (the S&I Corp Blueprints tab and
+	// picker) lists the corporation's offices instead, with officeID.
+	isCorp := boundArgTruthy(cc.cs, 1)
+	log.Printf("[%s] bound.ListStations charID=%d isCorp=%v sqldb=%v", addr, charID, isCorp, sqldb != nil)
 	var result marshal.PyRep = makeInvRowset([]string{"stationID", "itemCount"}, nil)
-	if charID != 0 && sqldb != nil {
+	if isCorp && charID != 0 && sqldb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		result = makeInvRowset([]string{"stationID", "itemCount", "blueprintCount", "officeID"}, nil)
+		if corpID := boundCharCorpID(charID, sqldb); corpID != 0 {
+			if r, err := evedb.GetCorpStationsWithBlueprints(ctx, sqldb, corpID, func(stationID int64) []int64 {
+				return corpHangarQueryFlagsAt(ctx, sqldb, corpID, charID, stationID)
+			}); err != nil {
+				log.Printf("[%s] bound.ListStations corp db ERROR: %v", addr, err)
+			} else {
+				result = r
+			}
+		}
+	} else if charID != 0 && sqldb != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if r, err := evedb.GetCharStationsWithItems(ctx, sqldb, charID); err != nil {
@@ -50,6 +66,7 @@ func boundListStationBlueprintItems(cc *callCtx) error {
 			lsbStationID = int64(pt.Value)
 		}
 	}
+	isCorp := boundArgTruthy(cs, 1)
 	bpCols := []string{
 		"itemID", "typeID", "ownerID", "locationID", "flag",
 		"contraband", "singleton", "quantity", "groupID", "categoryID", "customInfo",
@@ -72,14 +89,67 @@ func boundListStationBlueprintItems(cc *callCtx) error {
 					bpResult = r
 				}
 			}
+		} else if isCorp {
+			// ListStationBlueprintItems(officeID, isCorp=1): the corp blueprints in
+			// that office's divisions the caller may look into, the same divisions
+			// a station corporation job may draw on (db.ResolveStationCorpJob).
+			if r, ok := corpOfficeBlueprintItems(ctx, sqldb, charID, lsbStationID); ok {
+				bpResult = r
+			}
 		} else if r, err := evedb.GetCharStationBlueprintItems(ctx, sqldb, charID, lsbStationID); err != nil {
 			log.Printf("[%s] bound.ListStationBlueprintItems db: %v", addr, err)
 		} else {
 			bpResult = r
 		}
 	}
-	log.Printf("[%s] → bound.ListStationBlueprintItems charID=%d stationID=%d", addr, charID, lsbStationID)
+	log.Printf("[%s] → bound.ListStationBlueprintItems charID=%d locationID=%d isCorp=%v", addr, charID, lsbStationID, isCorp)
 	return server.SendCallRsp(c, pkt, accountID, bpResult)
+}
+
+// corpOfficeBlueprintItems answers ListStationBlueprintItems(locationID, isCorp=1) at a
+// station: locationID is the office ListStations(1, 1) handed out, or a stationID where
+// the caller's corporation has an office. ok is false when there is nothing to list.
+func corpOfficeBlueprintItems(ctx context.Context, sqldb *sql.DB, charID, locationID int64) (marshal.PyRep, bool) {
+	corpID := boundCharCorpID(charID, sqldb)
+	if corpID == 0 {
+		return nil, false
+	}
+	var officeID, stationID int64
+	if oc, st, _, err := evedb.GetOfficeByItemID(ctx, sqldb, locationID); err == nil && oc != 0 {
+		if oc != corpID {
+			return nil, false
+		}
+		officeID, stationID = locationID, st
+	} else if id, _, err := evedb.GetCorpOfficeAt(ctx, sqldb, corpID, locationID); err == nil && id != 0 {
+		officeID, stationID = id, locationID
+	} else {
+		return nil, false
+	}
+	flags := corpHangarQueryFlagsAt(ctx, sqldb, corpID, charID, stationID)
+	if len(flags) == 0 {
+		return nil, false
+	}
+	r, err := evedb.GetOwnerBlueprintItemsAt(ctx, sqldb, corpID, officeID, flags)
+	if err != nil {
+		log.Printf("bound.ListStationBlueprintItems corp office %d: %v", officeID, err)
+		return nil, false
+	}
+	return r, true
+}
+
+// boundArgTruthy reads positional argument i of a bound call as a Python truth value
+// (int or bool); a missing argument or any other type reads as false.
+func boundArgTruthy(cs *server.CallStream, i int) bool {
+	if cs == nil || len(cs.ArgTuple.Items) <= i {
+		return false
+	}
+	switch v := cs.ArgTuple.Items[i].(type) {
+	case marshal.PyInt:
+		return v.Value != 0
+	case marshal.PyBool:
+		return v.Value
+	}
+	return false
 }
 
 // boundListStationItems handles the bound call "ListStationItems".

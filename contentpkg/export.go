@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -13,11 +14,14 @@ type Selection struct {
 	Dungeons []int64
 	Missions []int64
 	Spawners []int64
+	Offers   []int64
+	Prefabs  []int64
 }
 
 // Empty reports whether nothing is selected.
 func (s Selection) Empty() bool {
-	return len(s.Dungeons) == 0 && len(s.Missions) == 0 && len(s.Spawners) == 0
+	return len(s.Dungeons) == 0 && len(s.Missions) == 0 && len(s.Spawners) == 0 &&
+		len(s.Offers) == 0 && len(s.Prefabs) == 0
 }
 
 // ExportOptions are the manifest fields of a new package. A UUID of an installed package keeps
@@ -109,9 +113,15 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		}
 	}
 
+	// Every kind is kept in source ID order, so install hands out new IDs in the same order.
+	byID := func(rows []Row, col string) {
+		sort.SliceStable(rows, func(i, j int) bool { return intOf(rows[i][col]) < intOf(rows[j][col]) })
+	}
+	byID(missions, "templateID")
+
 	// Spawners.
 	var spawners []Row
-	for _, id := range sel.Spawners {
+	for _, id := range sortedUnique(sel.Spawners) {
 		rows, err := readRows(ctx, db, tSpawner, "spawnerID = ?", id)
 		if err != nil {
 			return nil, nil, err
@@ -123,7 +133,50 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		addDungeon(rows[0]["dungeonVID"])
 	}
 
+	// Offers with their reward and cost lines.
+	type rawOffer struct {
+		offer Row
+		items []Row
+	}
+	var offers []rawOffer
+	for _, id := range sortedUnique(sel.Offers) {
+		rows, err := readRows(ctx, db, tOffer, "offerID = ?", id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rows) == 0 {
+			return nil, nil, fmt.Errorf("offer %d not found", id)
+		}
+		o := rawOffer{offer: rows[0]}
+		if o.items, err = readRows(ctx, db, tOfferItem, "offerID = ? ORDER BY entryID", id); err != nil {
+			return nil, nil, err
+		}
+		offers = append(offers, o)
+	}
+
+	// Prefabs, their stored ball list unpacked into rows.
+	type rawPrefab struct {
+		prefab      Row
+		balls, loot []Row
+	}
+	var prefabs []rawPrefab
+	for _, id := range sortedUnique(sel.Prefabs) {
+		rows, err := readRows(ctx, db, tPrefab, "prefabID = ?", id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rows) == 0 {
+			return nil, nil, fmt.Errorf("prefab %d not found", id)
+		}
+		pf := rawPrefab{prefab: rows[0]}
+		if pf.balls, pf.loot, err = parsePrefabData(asString(rows[0]["data"])); err != nil {
+			return nil, nil, fmt.Errorf("prefab %d: %w", id, err)
+		}
+		prefabs = append(prefabs, pf)
+	}
+
 	// Dungeons with every room, ball, ball loot row and trigger.
+	dungeonIDs = sortedUnique(dungeonIDs)
 	type rawDungeon struct {
 		dungeon                        Row
 		rooms, objects, loot, triggers []Row
@@ -187,6 +240,13 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		collect(tTrigger, d.triggers)
 	}
 	collect(tMission, missions)
+	for _, o := range offers {
+		collect(tOfferItem, o.items)
+	}
+	for _, pf := range prefabs {
+		collect(tBall, pf.balls)
+		collect(tPrefabLoot, pf.loot)
+	}
 
 	type rawType struct {
 		typ                        Row
@@ -231,6 +291,7 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		types = append(types, rt)
 		e.custom[id] = true
 	}
+	sort.SliceStable(types, func(i, j int) bool { return intOf(types[i].typ["typeID"]) < intOf(types[j].typ["typeID"]) })
 
 	// Keys for every keyed row, before any row is encoded.
 	for _, t := range types {
@@ -259,6 +320,12 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 	}
 	for _, r := range spawners {
 		e.assign(tSpawner, r)
+	}
+	for _, o := range offers {
+		e.assign(tOffer, o.offer)
+	}
+	for _, pf := range prefabs {
+		e.assign(tPrefab, pf.prefab)
 	}
 
 	// Encode.
@@ -295,8 +362,19 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		m.Contents = append(m.Contents, entry("spawner", row.Key(), asString(r["name"])))
 	}
 
+	for _, o := range offers {
+		po := Offer{Offer: e.encode(tOffer, o.offer), Items: e.encodeAll(tOfferItem, o.items)}
+		pkg.Offers = append(pkg.Offers, po)
+		m.Contents = append(m.Contents, entry("offer", po.Offer.Key(), asString(o.offer["offerName"])))
+	}
+	for _, pf := range prefabs {
+		pp := e.encodePrefab(pf.prefab, pf.balls, pf.loot)
+		pkg.Prefabs = append(pkg.Prefabs, pp)
+		m.Contents = append(m.Contents, entry("prefab", pp.Prefab.Key(), asString(pf.prefab["name"])))
+	}
+
 	// Manifest.
-	m.Format = FormatVersion
+	m.Format = formatFor(pkg)
 	m.UUID = opt.UUID
 	if m.UUID == "" {
 		m.UUID = NewUUID()
@@ -324,8 +402,7 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 }
 
 func entry(kind, key, name string) ContentEntry {
-	folder := map[string]string{"npc": "npcs", "dungeon": "dungeons", "mission": "missions", "spawner": "spawners"}[kind]
-	file := folder + "/" + key
+	file := kindFolder[kind] + "/" + key
 	if s := slug(name); s != "" {
 		file += "-" + s
 	}
@@ -445,15 +522,72 @@ func (e *exporter) ref(t *tableSpec, c colDef, v any) any {
 	return nil
 }
 
+// encodePrefab encodes a prefab and its balls. Ball keys are made here rather than by assign:
+// the IDs in a prefab's stored data are only unique within that prefab.
+func (e *exporter) encodePrefab(prefab Row, balls, loot []Row) Prefab {
+	out := Prefab{Prefab: e.encode(tPrefab, prefab)}
+	local := map[int64]string{}
+	for _, b := range balls {
+		id, _ := asInt(b["objectID"])
+		key := tBall.prefix + strconv.FormatInt(id, 10)
+		for n := 2; e.used[key]; n++ {
+			key = tBall.prefix + strconv.FormatInt(id, 10) + "_" + strconv.Itoa(n)
+		}
+		e.used[key] = true
+		local[id] = key
+	}
+	ref := func(v any) any {
+		if id, ok := asInt(v); ok && id != 0 {
+			if k, ok := local[id]; ok {
+				return refValue(k)
+			}
+			e.warn("prefab %s: a leash points at ball %d, which is not in the prefab; it is dropped", out.Prefab.Key(), id)
+			return nil
+		}
+		return v
+	}
+	conv := func(t *tableSpec, raw Row) Row {
+		r := Row{}
+		for _, c := range t.cols {
+			v, ok := raw[c.name]
+			if !ok {
+				continue
+			}
+			switch c.kind {
+			case kRef:
+				v = ref(v)
+			case kType:
+				if id, ok := asInt(v); ok && e.custom[id] {
+					v = refValue(e.keys[tType][id])
+				}
+			}
+			r[c.name] = v
+		}
+		return r
+	}
+	for _, b := range balls {
+		r := conv(tBall, b)
+		id, _ := asInt(b["objectID"])
+		r[KeyField] = local[id]
+		out.Balls = append(out.Balls, r)
+	}
+	for _, l := range loot {
+		out.Loot = append(out.Loot, conv(tPrefabLoot, l))
+	}
+	return out
+}
+
 // requires lists the base data the package refers to, with names from this server.
 func (e *exporter) requires(p *Package) Requires {
 	n := computeRequires(p)
 	return Requires{
-		Types:    e.named(n.types, "invTypes", "typeID", "typeName"),
-		Groups:   e.named(n.groups, "invGroups", "groupID", "groupName"),
-		Factions: e.named(n.factions, "chrFactions", "factionID", "factionName"),
-		Stations: e.named(n.stations, "staStations", "stationID", "stationName"),
-		Regions:  e.named(n.regions, "mapRegions", "regionID", "regionName"),
+		Types:        e.named(n.types, "invTypes", "typeID", "typeName"),
+		Groups:       e.named(n.groups, "invGroups", "groupID", "groupName"),
+		Factions:     e.named(n.factions, "chrFactions", "factionID", "factionName"),
+		Stations:     e.named(n.stations, "staStations", "stationID", "stationName"),
+		Regions:      e.named(n.regions, "mapRegions", "regionID", "regionName"),
+		Corporations: e.named(n.corporations, "eveNames", "itemID", "itemName"),
+		Divisions:    e.named(n.divisions, "crpNPCDivisions", "divisionID", "divisionName"),
 	}
 }
 
@@ -491,6 +625,15 @@ func lookupNames(ctx context.Context, q queryer, table, idCol, nameCol string, i
 		}
 	}
 	return out
+}
+
+// sortedUnique returns ids ascending without repeats.
+func sortedUnique(ids []int64) []int64 {
+	set := map[int64]bool{}
+	for _, id := range ids {
+		set[id] = true
+	}
+	return sortedIDs(set)
 }
 
 // rowIDs collects the integer values of one column.

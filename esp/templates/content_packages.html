@@ -19,7 +19,7 @@
   .cp-meta .full { grid-column: 1 / -1; }
   .cp-meta select, .cp-meta textarea { background: var(--win-deep); border: 1px solid var(--line); color: #e0e4ec; padding: 7px 10px; border-radius: 4px; font: inherit; font-size: 13px; }
   .cp-meta textarea { min-height: 54px; resize: vertical; }
-  .cp-lists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .cp-lists { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
   @media (max-width: 1100px) { .cp-meta, .cp-lists { grid-template-columns: 1fr; } .cp-meta .wide { grid-column: auto; } }
   .cp-list { border: 1px solid var(--line); border-radius: 6px; background: var(--win-deep); display: flex; flex-direction: column; min-width: 0; }
   .cp-list header { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
@@ -61,7 +61,7 @@
 <div class="sx-top"><h2>Content Packages</h2></div>
 <details class="cp-help">
   <summary>How packages work</summary>
-  <p>A package is a <b>.gmpkg</b> file holding dungeons, mission templates, open-site spawners and the custom NPC types they use. Picking a mission adds its dungeon and chain. Picking a spawner adds its dungeon.
+  <p>A package is a <b>.gmpkg</b> file holding dungeons, mission templates, open-site spawners, agent LP-store offers, dungeon editor prefabs and the custom NPC types they use. Picking a mission adds its dungeon and chain. Picking a spawner adds its dungeon. An offer brings its reward and cost lines; a prefab brings its balls and their loot.
   Install gives every row a new ID, so existing content is never overwritten. Unknown or malformed content rejects the whole file.
   <b>Check package</b> runs the install and rolls it back, so its report is what <b>Install</b> will do.
   Installing a package with the same package ID upgrades it in place. To publish an update, pick the installed package under <b>Package</b> when exporting.
@@ -69,6 +69,7 @@
 </details>
 
 {{if .Result}}<div class="alert {{if .ResultErr}}alert-error{{else}}alert-success{{end}}">{{.Result}}</div>{{end}}
+{{with .ResultReport}}{{with .IDRanges}}<div class="cp-help">IDs on this server: {{range $i, $r := .}}{{if $i}} · {{end}}{{$r}}{{end}}</div>{{end}}{{end}}
 {{with .ResultReport}}{{if .Warnings}}<ul class="cp-warn">{{range .Warnings}}<li>{{.}}</li>{{end}}</ul>{{end}}{{end}}
 
 <div class="cp-tabs">
@@ -81,7 +82,7 @@
 <form method="POST" action="/content/packages" autocomplete="off">
   <input type="hidden" name="action" value="export">
   <div class="cp-meta">
-    <label class="wide">Name<input type="text" name="name" value="{{.Form.Name}}" placeholder="Defaults to the first dungeon or mission" maxlength="100"></label>
+    <label class="wide">Name<input type="text" name="name" value="{{.Form.Name}}" placeholder="Defaults to the first item picked" maxlength="100"></label>
     <label>Version<input type="text" name="version" value="{{.Form.Version}}" maxlength="32" pattern="[0-9A-Za-z][0-9A-Za-z._+\-]*" title="Letters, digits and . _ + -"></label>
     <label>Author<input type="text" name="author" value="{{.Form.Author}}" maxlength="100"></label>
     <label class="wide">Package
@@ -111,8 +112,9 @@
   {{$c := .Counts}}
   <dl>
     <dt>Package ID</dt><dd class="cp-uuid">{{.Manifest.UUID}}</dd>
-    <dt>Holds</dt><dd>{{index $c "dungeons"}} dungeon(s) with {{index $c "rooms"}} room(s), {{index $c "objects"}} object(s) and {{index $c "triggers"}} trigger(s) · {{index $c "missions"}} mission template(s) · {{index $c "spawners"}} spawner(s) · {{index $c "npcs"}} custom NPC type(s)</dd>
-    <dt>Needs</dt><dd>{{len .Manifest.Requires.Types}} base type(s), {{len .Manifest.Requires.Factions}} faction(s), {{len .Manifest.Requires.Stations}} station(s), {{len .Manifest.Requires.Regions}} region(s)</dd>
+    <dt>Holds</dt><dd>{{index $c "dungeons"}} dungeon(s) with {{index $c "rooms"}} room(s), {{index $c "objects"}} object(s) and {{index $c "triggers"}} trigger(s) · {{index $c "missions"}} mission template(s) · {{index $c "spawners"}} spawner(s) · {{index $c "offers"}} offer(s) with {{index $c "offerItems"}} line(s) · {{index $c "prefabs"}} prefab(s) with {{index $c "balls"}} ball(s) · {{index $c "npcs"}} custom NPC type(s)</dd>
+    <dt>Needs</dt><dd>{{len .Manifest.Requires.Types}} base type(s), {{len .Manifest.Requires.Factions}} faction(s), {{len .Manifest.Requires.Stations}} station(s), {{len .Manifest.Requires.Regions}} region(s), {{len .Manifest.Requires.Corporations}} corporation(s), {{len .Manifest.Requires.Divisions}} division(s)</dd>
+    <dt>Format</dt><dd>{{.Manifest.Format}}{{if eq .Manifest.Format 2}} (offers and prefabs need a server that reads format 2){{end}}</dd>
   </dl>
   <table class="rows">
     <thead><tr><th>Kind</th><th>Name</th><th>Key</th><th>File</th></tr></thead>
@@ -128,7 +130,7 @@
 <form method="POST" action="/content/packages" enctype="multipart/form-data" class="cp-file">
   <input type="hidden" name="action" value="preview">
   <input type="file" name="package" accept=".gmpkg,.zip" required>
-  <label><input type="checkbox" name="disabled" value="1"{{if or (not .ImportPkg) .ImportDisabled}} checked{{end}}> Install new missions and spawners disabled</label>
+  <label><input type="checkbox" name="disabled" value="1"{{if or (not .ImportPkg) .ImportDisabled}} checked{{end}}> Install new missions, spawners and offers disabled</label>
   <button type="submit">Check package</button>
   <span class="cp-uuid">up to {{.MaxMB}} MB</span>
 </form>
@@ -143,6 +145,7 @@
     {{if .Manifest.Description}}<dt>Description</dt><dd>{{.Manifest.Description}}</dd>{{end}}
     <dt>Made</dt><dd>{{.Manifest.Created}} · {{.Manifest.Build}}</dd>
     <dt>Package ID</dt><dd class="cp-uuid">{{.Manifest.UUID}}</dd>
+    {{with $.ImportReport.IDRanges}}<dt>IDs here</dt><dd>{{range $i, $r := .}}{{if $i}} · {{end}}{{$r}}{{end}}<br><span class="cp-uuid">after this server's own content, in the author's order; Install gets these same IDs</span></dd>{{end}}
   </dl>
   {{with $.ImportReadme}}<div class="cp-readme">{{.}}</div>{{end}}
   <table class="rows" style="margin-top:10px">
@@ -156,7 +159,7 @@
     <input type="hidden" name="token" value="{{$.ImportToken}}">
     {{if $.ImportDisabled}}<input type="hidden" name="disabled" value="1">{{end}}
     <button type="submit">{{if $.ImportReport.Upgrade}}Upgrade{{else}}Install{{end}}</button>
-    <span class="hint">{{if $.ImportDisabled}}New missions and spawners install disabled. Enable them on the Missions and Dungeon Spawners pages.{{else}}New missions and spawners go live at once.{{end}}</span>
+    <span class="hint">{{if $.ImportDisabled}}New missions, spawners and offers install disabled. Enable them on the Missions, Dungeon Spawners and Offers pages.{{else}}New missions, spawners and offers go live at once.{{end}}</span>
   </form>
 </div>
 {{end}}
@@ -165,7 +168,7 @@
 <div class="cp-panel" data-panel="installed"{{if ne .Tab "installed"}} hidden{{end}}>
 {{if .Installed}}
 <table class="rows">
-  <thead><tr><th>Package</th><th>Version</th><th>Author</th><th>Installed</th><th>Updated</th><th>Dungeons</th><th>Missions</th><th>Spawners</th><th>NPC types</th><th></th></tr></thead>
+  <thead><tr><th>Package</th><th>Version</th><th>Author</th><th>Installed</th><th>Updated</th><th>Dungeons</th><th>Missions</th><th>Spawners</th><th>Offers</th><th>Prefabs</th><th>NPC types</th><th></th></tr></thead>
   <tbody>
   {{range .Installed}}
   <tr>
@@ -177,6 +180,8 @@
     <td>{{.RowCount "dunDungeons"}}</td>
     <td>{{.RowCount "missionTemplates"}}</td>
     <td>{{.RowCount "dunSpawners"}}</td>
+    <td>{{.RowCount "agtOffers"}}</td>
+    <td>{{.RowCount "dunPrefabs"}}</td>
     <td>{{.RowCount "invTypes"}}</td>
     <td class="actions">
       <form method="POST" action="/content/packages" data-confirm="Uninstall {{.Name}} {{.Version}}? Every row it installed is deleted.">
@@ -204,7 +209,7 @@
   function count() {
     var n = document.querySelectorAll('.cp-items input:checked').length;
     var el = document.getElementById('cpCount');
-    if (el) el.textContent = n ? n + ' selected; dependencies are added on export' : 'Pick at least one dungeon, mission or spawner';
+    if (el) el.textContent = n ? n + ' selected; dependencies are added on export' : 'Pick at least one dungeon, mission, spawner, offer or prefab';
   }
   document.querySelectorAll('.cp-list').forEach(function (list) {
     var q = list.querySelector('.cp-q');

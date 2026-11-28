@@ -960,6 +960,77 @@ func GetCharStationsWithItems(ctx context.Context, db *sql.DB, charID int64) (ma
 	return makeRowset(cols, result), nil
 }
 
+// GetCorpStationsWithBlueprints is InventoryBound.ListStations(blueprintOnly, isCorp=1):
+// one row (stationID, itemCount, blueprintCount, officeID) per station where corpID has
+// an office, or owns the station (the station stands in as the office, as in
+// GetCorpOfficeAt), counting only the hangar divisions allowedFlags returns for that
+// station. The S&I Corp Blueprints tab and picker read blueprintCount and pass officeID
+// back to ListStationBlueprintItems.
+func GetCorpStationsWithBlueprints(ctx context.Context, db *sql.DB, corpID int64,
+	allowedFlags func(stationID int64) []int64) (marshal.PyRep, error) {
+	cols := []string{"stationID", "itemCount", "blueprintCount", "officeID"}
+	rows, err := db.QueryContext(ctx,
+		`SELECT o.stationID, o.officeID, e.flag,
+		        COUNT(*) AS itemCount,
+		        SUM(CASE WHEN bp.blueprintTypeID IS NOT NULL THEN 1 ELSE 0 END) AS blueprintCount
+		   FROM (SELECT stationID, itemID AS officeID FROM crpoffices WHERE corporationID = ?
+		         UNION
+		         SELECT stationID, stationID AS officeID FROM staStations WHERE corporationID = ?) o
+		   JOIN entity e ON e.locationID = o.officeID AND e.ownerID = ?
+		   LEFT JOIN invBlueprintTypes bp ON bp.blueprintTypeID = e.typeID
+		  GROUP BY o.stationID, o.officeID, e.flag
+		  ORDER BY o.stationID`,
+		corpID, corpID, corpID,
+	)
+	if err != nil {
+		return makeRowset(cols, nil), fmt.Errorf("GetCorpStationsWithBlueprints query: %w", err)
+	}
+	defer rows.Close()
+
+	type stationAgg struct{ officeID, items, bps int64 }
+	var order []int64
+	agg := map[int64]*stationAgg{}
+	allowed := map[int64]map[int64]bool{}
+	for rows.Next() {
+		var stationID, officeID, flag, itemCount, bpCount int64
+		if err := rows.Scan(&stationID, &officeID, &flag, &itemCount, &bpCount); err != nil {
+			return makeRowset(cols, nil), fmt.Errorf("GetCorpStationsWithBlueprints scan: %w", err)
+		}
+		if !IsCorpHangarFlag(flag) {
+			continue
+		}
+		set, ok := allowed[stationID]
+		if !ok {
+			set = map[int64]bool{}
+			for _, f := range allowedFlags(stationID) {
+				set[f] = true
+			}
+			allowed[stationID] = set
+		}
+		if !set[flag] {
+			continue
+		}
+		a := agg[stationID]
+		if a == nil {
+			a = &stationAgg{officeID: officeID}
+			agg[stationID] = a
+			order = append(order, stationID)
+		}
+		a.items += itemCount
+		a.bps += bpCount
+	}
+	if err := rows.Err(); err != nil {
+		return makeRowset(cols, nil), fmt.Errorf("GetCorpStationsWithBlueprints rows: %w", err)
+	}
+	result := make([][]marshal.PyRep, 0, len(order))
+	for _, st := range order {
+		a := agg[st]
+		result = append(result, []marshal.PyRep{intRep(st), intRep(a.items), intRep(a.bps), intRep(a.officeID)})
+	}
+	log.Printf("[db] GetCorpStationsWithBlueprints corpID=%d → %d stations", corpID, len(result))
+	return makeRowset(cols, result), nil
+}
+
 // ── GetCharTransactions ───────────────────────────────────────────────────────
 
 // GetCharTransactions returns a util.Rowset of market transactions for characterID.

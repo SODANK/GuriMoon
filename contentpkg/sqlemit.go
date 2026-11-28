@@ -10,22 +10,37 @@ import (
 )
 
 // WriteSQL writes a MySQL script that installs the package on a server without the ESP panel or
-// cmd/contentpkg. Only a valid package is written, so every value in the script is checked
+// cmd/contentpkg. Generate it from a package you checked; never run SQL that arrived with a file.
+// Only a valid package is written, so every value in the script is checked
 // text or a checked number. Every row gets a new ID through LAST_INSERT_ID(), and the script records the
 // install in the registry so the panel can uninstall it later. It is for a fresh install only:
 // it does not upgrade, and it fails on a column the target server lacks.
-func WriteSQL(w io.Writer, p *Package) error {
+func WriteSQL(w io.Writer, p *Package) error { return writeSQL(w, p, false) }
+
+// writeSQL writes the script. legacy reproduces the script format 1 packages shipped, byte for
+// byte, so Read can compare a shipped install.sql with its content; it is never written out.
+func writeSQL(w io.Writer, p *Package, legacy bool) error {
 	if _, err := validate(p); err != nil {
 		return err
 	}
-	e := &sqlEmitter{w: w, vars: map[string]string{}, used: map[string]bool{}}
+	if !legacy {
+		p = orderedPackage(p) // the same order Import uses
+	}
+	e := &sqlEmitter{w: w, vars: map[string]string{}, used: map[string]bool{}, legacy: legacy}
 	m := p.Manifest
-	e.line("-- GuriMoon content package: %s %s", oneLine(m.Name), oneLine(m.Version))
-	e.line("-- uuid %s, format %d, made %s for %s", m.UUID, m.Format, m.Created, m.Build)
+	e.line("-- GuriMoon content package: %s %s", e.comment(m.Name), e.comment(m.Version))
+	build := m.Build
+	if !legacy {
+		build = e.comment(build)
+	}
+	e.line("-- uuid %s, format %d, made %s for %s", m.UUID, m.Format, m.Created, build)
 	if m.Author != "" {
-		e.line("-- author: %s", oneLine(m.Author))
+		e.line("-- author: %s", e.comment(m.Author))
 	}
 	e.line("-- Fresh install only. To upgrade or uninstall, use ESP Content Packages or cmd/contentpkg.")
+	if !legacy {
+		e.line("-- Generated from a checked package. Never run SQL that came inside a package file.")
+	}
 	e.line("")
 	e.line("SET NAMES utf8mb4;")
 	e.line("SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');")
@@ -41,7 +56,7 @@ func WriteSQL(w io.Writer, p *Package) error {
 	for _, ct := range p.Types {
 		v := e.varFor(ct.Type.Key())
 		e.line("")
-		e.line("-- custom type %s: %s", ct.Type.Key(), oneLine(asString(ct.Type["typeName"])))
+		e.line("-- custom type %s: %s", ct.Type.Key(), e.comment(asString(ct.Type["typeName"])))
 		e.line("SELECT COALESCE(MAX(typeID), %d) + 1 INTO %s FROM invtypes WHERE typeID >= %d;", CustomTypeFloor, v, CustomTypeFloor)
 		e.insert(tType, ct.Type, v, nil)
 		e.insertAll(tAttr, ct.Attributes)
@@ -55,7 +70,7 @@ func WriteSQL(w io.Writer, p *Package) error {
 	}
 	for _, d := range p.Dungeons {
 		e.line("")
-		e.line("-- dungeon %s: %s", d.Dungeon.Key(), oneLine(asString(d.Dungeon["dungeonVName"])))
+		e.line("-- dungeon %s: %s", d.Dungeon.Key(), e.comment(asString(d.Dungeon["dungeonVName"])))
 		e.insert(tDungeon, d.Dungeon, "", nil)
 		for i, r := range d.Rooms {
 			e.insert(tRoom, r, "", map[string]any{"roomOrder": int64(i + 1)})
@@ -84,6 +99,29 @@ func WriteSQL(w io.Writer, p *Package) error {
 	for _, r := range p.Spawners {
 		e.insert(tSpawner, r, "", map[string]any{"lastDespawnAt": int64(0)})
 	}
+	for _, o := range p.Offers {
+		e.line("")
+		e.line("-- offer %s: %s", o.Offer.Key(), e.comment(asString(o.Offer["offerName"])))
+		e.insert(tOffer, o.Offer, "", nil)
+		e.insertAll(tOfferItem, o.Items)
+	}
+	for _, pf := range p.Prefabs {
+		e.line("")
+		e.line("-- prefab %s: %s", pf.Prefab.Key(), e.comment(asString(pf.Prefab["name"])))
+		var parts []string
+		for _, part := range prefabBlob(pf) {
+			if part.key != "" {
+				parts = append(parts, e.varFor(part.key))
+			} else {
+				parts = append(parts, quote(part.lit))
+			}
+		}
+		data := sqlExpr(parts[0])
+		if len(parts) > 1 {
+			data = sqlExpr("CONCAT(" + strings.Join(parts, ", ") + ")")
+		}
+		e.insert(tPrefab, pf.Prefab, "", map[string]any{"ballCount": int64(len(pf.Balls)), "data": data})
+	}
 	if len(e.late) > 0 {
 		e.line("")
 		e.line("-- links written once every row exists")
@@ -109,13 +147,17 @@ func WriteSQL(w io.Writer, p *Package) error {
 	return e.err
 }
 
+// sqlExpr is a column value written into the script as an SQL expression, not a literal.
+type sqlExpr string
+
 type sqlEmitter struct {
-	w    io.Writer
-	err  error
-	vars map[string]string // package key -> @variable
-	used map[string]bool
-	late []sqlLate
-	keys []sqlKey
+	legacy bool
+	w      io.Writer
+	err    error
+	vars   map[string]string // package key -> @variable
+	used   map[string]bool
+	late   []sqlLate
+	keys   []sqlKey
 }
 
 type sqlLate struct {
@@ -215,6 +257,8 @@ func (e *sqlEmitter) value(t *tableSpec, c colDef, v any, owner string) string {
 		return e.varFor(key)
 	}
 	switch x := v.(type) {
+	case sqlExpr:
+		return string(x)
 	case nil:
 		return "NULL"
 	case json.Number:
@@ -256,7 +300,12 @@ func quote(s string) string {
 	return b.String()
 }
 
-// oneLine flattens text for an SQL comment.
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+// comment makes text safe for an SQL comment line: one line, and no backslash, since the mysql
+// client reads backslash commands such as \! (run a shell command) outside string literals.
+func (e *sqlEmitter) comment(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if e.legacy {
+		return s
+	}
+	return strings.ReplaceAll(s, `\`, "/")
 }

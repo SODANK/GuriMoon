@@ -65,7 +65,7 @@
   {{if .Offer.Enabled}}<span class="ov-badge on">enabled</span>{{else}}<span class="ov-badge off">disabled</span>{{end}}
   <span class="ov-badge">{{len .Rewards}} given</span>
   <span class="ov-badge">{{len .Costs}} taken</span>
-  <span class="sub">#{{.Offer.OfferID}} &middot; <a href="/offers">back to agent offers</a></span>
+  <span class="sub">#{{.Offer.OfferID}} &middot; <a href="/offers">back to agent offers</a> &middot; <a href="/content/packages?offer={{.Offer.OfferID}}">export as package</a></span>
 </div>
 
 {{if .Result}}<div class="alert alert-success">{{.Result}}</div>{{end}}

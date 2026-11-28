@@ -13,10 +13,12 @@ import (
 
 // Limits on a package file.
 const (
-	MaxPackageBytes = 64 << 20  // the .gmpkg file
-	maxUnpacked     = 256 << 20 // all entries uncompressed
-	maxEntryBytes   = 64 << 20  // one entry uncompressed
-	maxEntries      = maxDungeons + maxMissions + maxSpawners + maxTypes + 8
+	// A package is decoded in memory inside the server process, so these stay far below what
+	// the row limits would allow. A full real export (12 dungeons, 267 objects) unpacks to 0.5 MB.
+	MaxPackageBytes = 16 << 20 // the .gmpkg file
+	maxUnpacked     = 32 << 20 // all entries uncompressed
+	maxEntryBytes   = 16 << 20 // one entry uncompressed
+	maxEntries      = maxDungeons + maxMissions + maxSpawners + maxOffers + maxPrefabs + maxTypes + 10
 	maxReadmeBytes  = 64 << 10
 	maxJSONDepth    = 6
 )
@@ -34,7 +36,7 @@ func encodeJSON(v any) ([]byte, error) {
 }
 
 // assignFiles gives every item its file name in the zip and lists it in the manifest, in the
-// order dungeons' NPC types, dungeons, missions, spawners.
+// order NPC types, dungeons, missions, spawners, offers, prefabs.
 func assignFiles(p *Package) {
 	p.Manifest.Contents = p.Manifest.Contents[:0]
 	used := map[string]bool{}
@@ -59,10 +61,16 @@ func assignFiles(p *Package) {
 	for _, s := range p.Spawners {
 		add("spawner", s.Key(), asString(s["name"]))
 	}
+	for _, o := range p.Offers {
+		add("offer", o.Offer.Key(), asString(o.Offer["offerName"]))
+	}
+	for _, pf := range p.Prefabs {
+		add("prefab", pf.Prefab.Key(), asString(pf.Prefab["name"]))
+	}
 }
 
-// Write writes the package as a .gmpkg zip: manifest.json, one JSON file per item, README.md
-// when there is one, and install.sql generated from the same data.
+// Write writes the package as a .gmpkg zip: manifest.json, one JSON file per item and README.md
+// when there is one. It ships no SQL: see FormatVersion.
 func Write(w io.Writer, p *Package) error {
 	assignFiles(p)
 	if _, err := validate(p); err != nil {
@@ -110,25 +118,29 @@ func Write(w io.Writer, p *Package) error {
 			return err
 		}
 	}
+	for _, o := range p.Offers {
+		if err := write(next(), o); err != nil {
+			return err
+		}
+	}
+	for _, pf := range p.Prefabs {
+		if err := write(next(), pf); err != nil {
+			return err
+		}
+	}
 	if p.Readme != "" {
 		if err := put("README.md", []byte(p.Readme)); err != nil {
 			return err
 		}
 	}
-	var sqlBuf bytes.Buffer
-	if err := WriteSQL(&sqlBuf, p); err != nil {
-		return err
-	}
-	if err := put("install.sql", sqlBuf.Bytes()); err != nil {
-		return err
-	}
 	return zw.Close()
 }
 
-// Read decodes and validates a .gmpkg file. The zip may hold manifest.json, install.sql,
-// README.md, the folders and exactly the item files the manifest lists; anything else rejects
-// the file. install.sql must be exactly what this server would generate from the JSON, so a
-// package cannot carry SQL that differs from what the panel shows.
+// Read decodes and validates a .gmpkg file. The zip may hold manifest.json, README.md, the
+// folders and exactly the item files the manifest lists; anything else rejects the file. A format
+// 1 package also carries install.sql, which must be exactly what this server generates from the
+// JSON, so no file passes with a script that differs from its content; a format 2 package that
+// carries one is rejected.
 func Read(data []byte) (*Package, error) {
 	if len(data) > MaxPackageBytes {
 		return nil, fmt.Errorf("package is larger than %d MB", MaxPackageBytes>>20)
@@ -151,7 +163,8 @@ func Read(data []byte) (*Package, error) {
 			return nil, fmt.Errorf("package holds %s twice", name)
 		}
 		switch {
-		case name == "dungeons/" || name == "missions/" || name == "spawners/" || name == "npcs/":
+		case name == "dungeons/" || name == "missions/" || name == "spawners/" || name == "npcs/" ||
+			name == "offers/" || name == "prefabs/":
 			if !f.FileInfo().IsDir() {
 				return nil, fmt.Errorf("package entry %s is not a folder", name)
 			}
@@ -229,6 +242,20 @@ func Read(data []byte) (*Package, error) {
 			}
 			p.Spawners = append(p.Spawners, r)
 			key = r.Key()
+		case "offer":
+			var o Offer
+			if err := decodeEntry(f, &o); err != nil {
+				return nil, err
+			}
+			p.Offers = append(p.Offers, o)
+			key = o.Offer.Key()
+		case "prefab":
+			var pf Prefab
+			if err := decodeEntry(f, &pf); err != nil {
+				return nil, err
+			}
+			p.Prefabs = append(p.Prefabs, pf)
+			key = pf.Prefab.Key()
 		}
 		if key != c.Key {
 			return nil, fmt.Errorf("%s holds key %q but the manifest says %q", c.File, key, c.Key)
@@ -249,8 +276,11 @@ func Read(data []byte) (*Package, error) {
 		p.Readme = string(b)
 	}
 	sqlFile := files["install.sql"]
-	if sqlFile == nil {
-		return nil, errors.New("package has no install.sql")
+	switch {
+	case p.Manifest.Format >= 2 && sqlFile != nil:
+		return nil, errors.New("package carries install.sql; format 2 packages ship no SQL, so this file was not made by a content package export")
+	case p.Manifest.Format < 2 && sqlFile == nil:
+		return nil, errors.New("format 1 package has no install.sql")
 	}
 	used["install.sql"] = true
 	for name, f := range files {
@@ -261,16 +291,18 @@ func Read(data []byte) (*Package, error) {
 	if _, err := validate(p); err != nil {
 		return nil, err
 	}
-	got, err := readEntry(sqlFile, maxEntryBytes)
-	if err != nil {
-		return nil, err
-	}
-	var want bytes.Buffer
-	if err := WriteSQL(&want, p); err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(got, want.Bytes()) {
-		return nil, errors.New("install.sql does not match the package data; the file was changed after export")
+	if sqlFile != nil {
+		got, err := readEntry(sqlFile, maxEntryBytes)
+		if err != nil {
+			return nil, err
+		}
+		var want bytes.Buffer
+		if err := writeSQL(&want, p, true); err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(got, want.Bytes()) {
+			return nil, errors.New("install.sql does not match the package data; the file was changed after export")
+		}
 	}
 	return p, nil
 }
