@@ -489,11 +489,11 @@ func New(listenAddr string, db *sql.DB, sessions *SessionRegistry, startTime tim
 	if err != nil {
 		return nil, err
 	}
-	editorHandler := http.StripPrefix("/editor/", http.FileServer(http.FS(editorDist)))
 	mux.HandleFunc("/editor", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/editor/", http.StatusMovedPermanently)
 	})
-	mux.HandleFunc("/editor/", s.authMiddleware(editorHandler.ServeHTTP))
+	// serveEditor applies the editor colour scheme from /theme (editor_theme.go).
+	mux.HandleFunc("/editor/", s.authMiddleware(serveEditor(editorDist)))
 	mux.HandleFunc("/login", s.handleLogin)
 	mux.HandleFunc("/logout", s.handleLogout)
 	mux.HandleFunc("/", s.authMiddleware(s.handleDashboard))

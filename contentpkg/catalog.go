@@ -30,12 +30,19 @@ func LoadCatalog(ctx context.Context, db *sql.DB) (*Catalog, error) {
 	owners := packageOwners(ctx, db)
 	c := &Catalog{}
 	var err error
+	// A dungeon's spawner rules come along when it is picked, so the picker counts them.
+	rules, spJoin := "''", ""
+	if tableExists(ctx, db, tSpawner.name) {
+		rules = `IF(sp.n > 0, CONCAT(' · ', sp.n, ' spawner rule(s)'), '')`
+		spJoin = `LEFT JOIN (SELECT dungeonVID, COUNT(*) AS n FROM dunSpawners GROUP BY dungeonVID) sp
+		    ON sp.dungeonVID = d.dungeonVID`
+	}
 	if c.Dungeons, err = catalogQuery(ctx, db, owners[tDungeon.name], `
 		SELECT d.dungeonVID, d.dungeonVName,
 		       CONCAT(COALESCE(f.factionName, CONCAT('faction ', d.factionID)), ' · ',
-		              (SELECT COUNT(*) FROM dunRooms r WHERE r.dungeonVID = d.dungeonVID), ' room(s)'),
+		              (SELECT COUNT(*) FROM dunRooms r WHERE r.dungeonVID = d.dungeonVID), ' room(s)', `+rules+`),
 		       1
-		  FROM dunDungeons d LEFT JOIN chrFactions f ON f.factionID = d.factionID
+		  FROM dunDungeons d LEFT JOIN chrFactions f ON f.factionID = d.factionID `+spJoin+`
 		 ORDER BY d.dungeonVName, d.dungeonVID`); err != nil {
 		return nil, err
 	}

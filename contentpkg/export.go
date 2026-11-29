@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -16,6 +17,10 @@ type Selection struct {
 	Spawners []int64
 	Offers   []int64
 	Prefabs  []int64
+	// DungeonSpawners also exports every spawner rule (dunSpawners) that places one of Dungeons.
+	// Only the picked dungeons bring their rules; a dungeon added because a mission or spawner
+	// uses it brings none.
+	DungeonSpawners bool
 }
 
 // Empty reports whether nothing is selected.
@@ -43,6 +48,7 @@ type exporter struct {
 	reverse  map[string]map[int64]string // registry: table name -> row ID -> key
 	custom   map[int64]bool              // custom typeIDs carried in the package
 	unknown  map[string]bool             // table.column already warned about
+	missing  map[string]bool             // "prefix id" of referenced rows that no longer exist
 	warnings []string
 }
 
@@ -62,6 +68,7 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 		reverse: map[string]map[int64]string{},
 		custom:  map[int64]bool{},
 		unknown: map[string]bool{},
+		missing: map[string]bool{},
 	}
 	if opt.UUID != "" {
 		if err := e.loadReverse(opt.UUID); err != nil {
@@ -73,14 +80,22 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 	var missions []Row
 	dungeonIDs := []int64{}
 	dungeonSeen := map[int64]bool{}
-	addDungeon := func(v any) {
-		if id, ok := asInt(v); ok && id > 0 && !dungeonSeen[id] {
+	dungeonUsers := map[int64][]string{} // dungeon -> the missions and spawners that use it
+	addDungeon := func(v any, user string) {
+		id, ok := asInt(v)
+		if !ok || id <= 0 {
+			return
+		}
+		if user != "" {
+			dungeonUsers[id] = append(dungeonUsers[id], user)
+		}
+		if !dungeonSeen[id] {
 			dungeonSeen[id] = true
 			dungeonIDs = append(dungeonIDs, id)
 		}
 	}
 	for _, id := range sel.Dungeons {
-		addDungeon(id)
+		addDungeon(id, "")
 	}
 	explicit := map[int64]bool{}
 	for _, id := range sel.Missions {
@@ -107,7 +122,7 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 			continue
 		}
 		missions = append(missions, rows[0])
-		addDungeon(rows[0]["dungeonVID"])
+		addDungeon(rows[0]["dungeonVID"], fmt.Sprintf("mission %q (template %d)", asString(rows[0]["missionName"]), id))
 		if next, ok := asInt(rows[0]["nextMissionID"]); ok && next > 0 {
 			queue = append(queue, next)
 		}
@@ -119,8 +134,9 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 	}
 	byID(missions, "templateID")
 
-	// Spawners.
+	// Spawners: the picked ones, then the rules of the picked dungeons.
 	var spawners []Row
+	spawnerSeen := map[int64]bool{}
 	for _, id := range sortedUnique(sel.Spawners) {
 		rows, err := readRows(ctx, db, tSpawner, "spawnerID = ?", id)
 		if err != nil {
@@ -130,8 +146,23 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 			return nil, nil, fmt.Errorf("spawner %d not found", id)
 		}
 		spawners = append(spawners, rows[0])
-		addDungeon(rows[0]["dungeonVID"])
+		spawnerSeen[id] = true
+		addDungeon(rows[0]["dungeonVID"], fmt.Sprintf("spawner %q (%d)", asString(rows[0]["name"]), id))
 	}
+	if sel.DungeonSpawners && len(sel.Dungeons) > 0 && tableExists(ctx, db, tSpawner.name) {
+		rows, err := readRows(ctx, db, tSpawner,
+			"dungeonVID IN ("+idList(sortedUnique(sel.Dungeons))+") ORDER BY spawnerID")
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			if id := intOf(r["spawnerID"]); !spawnerSeen[id] {
+				spawnerSeen[id] = true
+				spawners = append(spawners, r)
+			}
+		}
+	}
+	byID(spawners, "spawnerID")
 
 	// Offers with their reward and cost lines.
 	type rawOffer struct {
@@ -195,7 +226,9 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 			if explicitDungeon[id] {
 				return nil, nil, fmt.Errorf("dungeon %d not found", id)
 			}
-			e.warn("dungeon %d is referenced but no longer exists; the reference is dropped", id)
+			e.missing[tDungeon.prefix+" "+strconv.FormatInt(id, 10)] = true
+			e.warn("%s use dungeon %d, which no longer exists; they are exported without a dungeon",
+				strings.Join(dungeonUsers[id], ", "), id)
 			continue
 		}
 		d := rawDungeon{dungeon: rows[0]}
@@ -394,6 +427,7 @@ func Export(ctx context.Context, db *sql.DB, sel Selection, opt ExportOptions) (
 	pkg.Readme = opt.Readme
 	m.Requires = e.requires(pkg)
 	assignFiles(pkg)
+	e.warnings = append(e.warnings, missionChecks(pkg)...)
 	// A package that would be rejected on import is not exported.
 	if _, err := validate(pkg); err != nil {
 		return nil, e.warnings, err
@@ -518,6 +552,9 @@ func (e *exporter) ref(t *tableSpec, c colDef, v any) any {
 	if key, ok := e.keys[prefixSpec(c.ref)][id]; ok {
 		return refValue(key)
 	}
+	if e.missing[c.ref+" "+strconv.FormatInt(id, 10)] {
+		return nil // already reported, naming the rows that use it
+	}
 	e.warn("%s.%s points at %d, which is not in the package; it is exported as NULL", t.name, c.name, id)
 	return nil
 }
@@ -625,6 +662,29 @@ func lookupNames(ctx context.Context, q queryer, table, idCol, nameCol string, i
 		}
 	}
 	return out
+}
+
+// DungeonSpawnerIDs lists, ascending, the spawner rules that place one of the given dungeons:
+// what Export adds for picked dungeons when Selection.DungeonSpawners is set.
+func DungeonSpawnerIDs(ctx context.Context, q queryer, dungeonIDs []int64) ([]int64, error) {
+	if len(dungeonIDs) == 0 || !tableExists(ctx, q, tSpawner.name) {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT spawnerID FROM dunSpawners WHERE dungeonVID IN ("+
+		idList(sortedUnique(dungeonIDs))+") ORDER BY spawnerID")
+	if err != nil {
+		return nil, fmt.Errorf("read dunSpawners: %w", err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // sortedUnique returns ids ascending without repeats.

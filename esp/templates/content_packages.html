@@ -53,6 +53,12 @@
   .cp-file { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .cp-file label { font-size: 12px; color: #c5c8d0; display: flex; gap: 6px; align-items: center; }
   .cp-uuid { color: #6b7280; font-size: 10px; font-family: monospace; }
+  .cp-opt { display: flex; gap: 6px; align-items: center; margin-top: 12px; font-size: 12px; color: #c5c8d0; }
+  .cp-opt .hint { color: #6b7280; }
+  .cp-links { margin-top: 10px; }
+  .cp-links td { vertical-align: top; font-size: 12px; }
+  .cp-links .sub { color: #6b7280; font-size: 11px; }
+  .cp-links ul { margin: 0; padding-left: 16px; }
   button.danger { border-color: #7f1d1d; }
   button.danger:hover { background: #7f1d1d; }
 </style>
@@ -61,10 +67,10 @@
 <div class="sx-top"><h2>Content Packages</h2></div>
 <details class="cp-help">
   <summary>How packages work</summary>
-  <p>A package is a <b>.gmpkg</b> file holding dungeons, mission templates, open-site spawners, agent LP-store offers, dungeon editor prefabs and the custom NPC types they use. Picking a mission adds its dungeon and chain. Picking a spawner adds its dungeon. An offer brings its reward and cost lines; a prefab brings its balls and their loot.
+  <p>A package is a <b>.gmpkg</b> file holding dungeons, mission templates, open-site spawners, agent LP-store offers, dungeon editor prefabs and the custom NPC types they use. Picking a mission adds its dungeon and chain. Picking a spawner adds its dungeon. Picking a dungeon also brings the spawner rules that place it as an open site (untick <b>Bring each picked dungeon's spawner rules</b> to leave them out); a dungeon added only because a mission uses it brings none. Missions and spawner rules always point at the package's own copy of their dungeon, so they work on the new server without any dungeon being there first. An offer brings its reward and cost lines; a prefab brings its balls and their loot.
   Install gives every row a new ID, so existing content is never overwritten. Unknown or malformed content rejects the whole file.
   <b>Check package</b> runs the install and rolls it back, so its report is what <b>Install</b> will do.
-  Installing a package with the same package ID upgrades it in place. To publish an update, pick the installed package under <b>Package</b> when exporting.
+  Installing a package with the same package ID upgrades it in place. An upgrade first saves the installed version, as it is live, as a restore point; <b>Roll back</b> on the Installed tab returns to it (the last 5 are kept). To publish an update, pick the installed package under <b>Package</b> when exporting.
   Uninstall removes what the package installed. It is refused while players are in its dungeons.</p>
 </details>
 
@@ -99,6 +105,8 @@
     {{range .Lists}}{{template "cpList" .}}{{end}}
   </div>
 
+  <label class="cp-opt"><input type="checkbox" name="dunspawners" value="1"{{if .Form.DungeonSpawners}} checked{{end}}> Bring each picked dungeon's spawner rules <span class="hint">(open-site rules on the Dungeon Spawners page; they install disabled when the importer keeps that box ticked)</span></label>
+
   <div class="cp-actions">
     <button type="submit" name="mode" value="preview">Preview contents</button>
     <button type="submit" name="mode" value="download">Download .gmpkg</button>
@@ -120,6 +128,8 @@
     <thead><tr><th>Kind</th><th>Name</th><th>Key</th><th>File</th></tr></thead>
     <tbody>{{range .Manifest.Contents}}<tr><td>{{.Kind}}</td><td>{{.Name}}</td><td class="sub">{{.Key}}</td><td class="sub">{{.File}}</td></tr>{{end}}</tbody>
   </table>
+  {{with $.ExportBundled}}<div class="cp-help" style="margin:8px 0 0">Comes with the picked dungeons: {{len .}} spawner rule(s): {{range $i, $n := .}}{{if $i}}, {{end}}{{$n}}{{end}}.</div>{{end}}
+  {{template "cpLinks" $.ExportLinks}}
   {{if $.ExportOwner}}<ul class="cp-warn"><li>These rows came from an installed package. To publish an update of it, pick it under Package so it installs as an upgrade.</li></ul>{{end}}
   {{if $.ExportWarnings}}<ul class="cp-warn">{{range $.ExportWarnings}}<li>{{.}}</li>{{end}}</ul>{{end}}
 </div>
@@ -152,8 +162,10 @@
     <thead><tr><th>Table</th><th>Added</th><th>Replaced</th><th>Removed</th></tr></thead>
     <tbody>{{range $.ImportRows}}<tr><td>{{.Table}}</td><td>{{.Created}}</td><td>{{.Updated}}</td><td>{{.Removed}}</td></tr>{{end}}</tbody>
   </table>
+  {{template "cpLinks" $.ImportLinks}}
   {{with $.ImportReport.Review}}<h3 style="margin-top:12px">Review before installing</h3><ul class="cp-review">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
   {{with $.ImportReport.Warnings}}<ul class="cp-warn">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  {{with $.ImportReport.RestorePoint}}<div class="cp-help">{{.}}.</div>{{end}}
   <form method="POST" action="/content/packages" class="cp-actions">
     <input type="hidden" name="action" value="install">
     <input type="hidden" name="token" value="{{$.ImportToken}}">
@@ -183,8 +195,15 @@
     <td>{{.RowCount "agtOffers"}}</td>
     <td>{{.RowCount "dunPrefabs"}}</td>
     <td>{{.RowCount "invTypes"}}</td>
-    <td class="actions">
-      <form method="POST" action="/content/packages" data-confirm="Uninstall {{.Name}} {{.Version}}? Every row it installed is deleted.">
+    <td class="actions" style="white-space:nowrap">
+      {{$p := .}}{{with .Rollback}}
+      <form method="POST" action="/content/packages" style="display:inline" data-confirm="Roll back {{$p.Name}} {{$p.Version}} to {{.Version}} (saved {{.CreatedAt.Format "2006-01-02 15:04"}})? Rows the current version added are deleted and changed rows get their saved values back.">
+        <input type="hidden" name="action" value="rollback">
+        <input type="hidden" name="uuid" value="{{$p.UUID}}">
+        <button type="submit" title="Restore point saved {{.CreatedAt.Format "2006-01-02 15:04"}}, before the upgrade from {{.Version}}">Roll back to {{.Version}}</button>
+      </form>
+      {{end}}
+      <form method="POST" action="/content/packages" style="display:inline" data-confirm="Uninstall {{.Name}} {{.Version}}? Every row it installed is deleted{{if .Rollback}}, and its restore points with it{{end}}.">
         <input type="hidden" name="action" value="uninstall">
         <input type="hidden" name="uuid" value="{{.UUID}}">
         <button type="submit" class="danger">Uninstall</button>
@@ -254,4 +273,24 @@
     {{else}}<div class="cp-empty">None on this server.</div>{{end}}
   </div>
 </div>
+{{end}}
+
+{{define "cpLinks"}}
+{{if or .Dungeons .NoDungeon}}
+<table class="rows cp-links">
+  <thead><tr><th>Dungeon</th><th>Rooms</th><th>Missions using it ({{.MissionCount}})</th><th>Spawner rules placing it ({{.SpawnerCount}})</th></tr></thead>
+  <tbody>
+  {{range .Dungeons}}
+  <tr>
+    <td>{{.Name}} <span class="sub">{{.Key}}</span></td>
+    <td>{{.Rooms}}</td>
+    <td>{{with .Missions}}<ul>{{range .}}<li>{{.Name}} <span class="sub">{{.Key}} · starts in room {{.Room}}</span></li>{{end}}</ul>{{else}}<span class="sub">none</span>{{end}}</td>
+    <td>{{with .Spawners}}<ul>{{range .}}<li>{{.Name}}{{if not .Enabled}} <span class="cp-tag off">off</span>{{end}} <span class="sub">{{.Key}} · up to {{.Sites}} site(s), {{.PerSystem}} per system · {{.Where}} · sec {{.Security}} · {{.Placement}}</span></li>{{end}}</ul>{{else}}<span class="sub">none</span>{{end}}</td>
+  </tr>
+  {{end}}
+  {{with .NoDungeon}}<tr><td colspan="2"><span class="sub">no dungeon</span></td><td colspan="2"><ul>{{range .}}<li>{{.Name}} <span class="sub">{{.Key}}</span></li>{{end}}</ul></td></tr>{{end}}
+  </tbody>
+</table>
+<div class="cp-uuid" style="margin-top:4px">Each mission and spawner rule points at the package's own copy of its dungeon; install writes the dungeons first and rewrites the links to their new IDs.</div>
+{{end}}
 {{end}}

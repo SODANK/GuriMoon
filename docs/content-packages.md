@@ -16,7 +16,11 @@ import, uninstall, `install.sql`, the review and the AUTO_INCREMENT list `counte
 ## What a package holds
 
 Picking a mission adds its dungeon and every template its `nextMissionID` chain reaches. Picking
-a spawner adds its dungeon. A dungeon brings its rooms, objects (`dunObjects`), object loot
+a spawner adds its dungeon. Picking a dungeon also adds every spawner rule (`dunSpawners`) that
+places it as an open site, unless **Bring each picked dungeon's spawner rules** is unticked
+(`-dungeon-spawners=false`); a dungeon added only because a mission or spawner uses it brings no
+rules. The catalog shows a dungeon's rule count, and the export preview names the rules that came
+with the picked dungeons. A dungeon brings its rooms, objects (`dunObjects`), object loot
 (`dunObjectLoot`) and Dungeon Logic triggers (`dunTriggers`). Every custom type (typeID 100000
 and up) used by an object, loot row, trigger or mission comes along with its `invTypes` row,
 `dgmTypeAttributes`, `dgmTypeEffects` and the NPC loot rows scoped to that type
@@ -32,6 +36,26 @@ each ball as a row of the `dunObjects` format instead (without `roomID`, positio
 the prefab's centre), plus the type name, category, group and radius the editor draws its ghost
 with. Install folds the balls back into `data`, numbering them 1..n. A custom type a ball places
 or drops comes along like any other.
+
+### Missions and their dungeons
+
+A package is self-contained: a mission's `dungeonVID` and a spawner's `dungeonVID` hold the key
+of a dungeon in the same package (`"@d12"`), never an ID, and validation rejects one that names
+no dungeon of the package or a `dungeonRoomIdx` past its rooms. Install writes the dungeons first
+(rooms get `roomOrder` 1..n in package order, so `dungeonRoomIdx` keeps pointing at the same
+room), then rewrites each key to the new dungeon ID. It never binds a mission to a dungeon that
+was on the server already, so on a fresh server the missions work as soon as they are enabled.
+
+- When the receiving server already has a dungeon with the same name, rooms and objects (from
+  another package, or authored there), Check package warns: the package still installs its own
+  copy and its missions and spawner rules use that copy.
+- A mission whose dungeon was deleted on the exporting server is exported without one, with a
+  warning naming it. Export and Check package both warn about missions that install but cannot
+  run (`contentpkg/links.go`): a kill mission with no dungeon (agents never offer it), a dungeon
+  with no rooms, and a `killTarget` mission whose target type no object of its dungeon places.
+- Export preview and Check package show a table of every dungeon with the missions (and their
+  start room) and spawner rules (sites, per-system cap, regions, security band, placement) that
+  use it.
 
 Not carried, by design: custom celestials and stargates (`customCelestials`, `customStargates`,
 placed in a solar system), NPC belt spawns (`npcSpawn*`), agents and their division mission
@@ -178,7 +202,21 @@ The registry tables `contentPackages` and `contentPackageRows` record each insta
 and the row ID every key got. Installing a package whose UUID is installed upgrades it: rows
 keep their IDs and their `enabled` state, new keys are added, keys the new version dropped are
 deleted. A child row is reused only while it still belongs to the same parent. The preview warns
-when an upgrade's name or author differs from the installed package.
+when an upgrade's name or author differs from the installed package. A spawner rule an upgrade,
+rollback or uninstall removes goes with its site rows (`dunOpenSites`), as on the Dungeon Spawners
+page; while one of its sites is uncleared the install is refused.
+
+Before an upgrade the installed version is exported, as it is live (edits made since install
+included), under its own UUID into `contentPackageSnapshots`, with its key-to-row-ID registry.
+It holds only the rows the package owns: spawner rules added by hand on its dungeons are not
+bundled into it, so a rollback never installs a second copy of them.
+The newest 5 restore points per package are kept. **Roll back** on the Installed tab (or
+`cmd/contentpkg rollback <uuid>`) installs the newest one as an upgrade and uses it up: rows the
+current version added are deleted, changed rows get their saved values and `enabled` state back,
+and rows the upgrade deleted come back under their old IDs while those are free. The same live
+dungeon check as uninstall applies. When the package's missions or spawners point at a dungeon it
+does not own, the restore point carries a copy of it and the upgrade preview warns. A package
+that owns only custom types gets no restore point. Uninstall deletes the package's restore points.
 
 Uninstall deletes exactly the registry's rows (an offer with its lines), limited to the package's own dungeons and custom
 types. It is refused while a dungeon of the package has a mission instance or an uncleared open
@@ -212,12 +250,13 @@ go run ./cmd/contentpkg export -o outposts.gmpkg -missions 12,13 -offers 4 -pref
 go run ./cmd/contentpkg check outposts.gmpkg
 go run ./cmd/contentpkg import -disabled outposts.gmpkg
 go run ./cmd/contentpkg list
+go run ./cmd/contentpkg rollback <uuid>
 go run ./cmd/contentpkg uninstall <uuid>
 go run ./cmd/contentpkg sql -o install.sql outposts.gmpkg
 ```
 
 `export` takes `-dungeons`, `-missions`, `-spawners`, `-offers` and `-prefabs` (comma-separated
-IDs, as `catalog` lists them), `-name`, `-version`, `-author`, `-description`, `-readme FILE` and
+IDs, as `catalog` lists them), `-dungeon-spawners` (default true), `-name`, `-version`, `-author`, `-description`, `-readme FILE` and
 `-uuid` (an installed package's UUID, to publish an upgrade of it). `check` and `import` take
 `-disabled`. `sql` needs no database. Every other command takes `-config`, the server config
 (default `config.json`) for the database settings.
@@ -228,5 +267,5 @@ IDs, as `catalog` lists them), `-name`, `-version`, `-author`, `-description`, `
 every kind, format selection, rejected tampering and malformed rows, and the prefab conversion
 against the server's own `db.PrefabItem`. `TestBallColsCoverObjectCols` fails when a `dunObjects`
 column or snapshot field is not carried by prefabs. With `GURIMOON_TEST_DSN` set to a disposable
-copy of a GuriMoon database, `TestIntegrationOfferPrefabCycle` also exports, installs, upgrades
-and uninstalls an offer and a prefab.
+copy of a GuriMoon database, `TestIntegrationOfferPrefabCycle` also exports, installs, upgrades,
+rolls back a bad upgrade and uninstalls an offer and a prefab.

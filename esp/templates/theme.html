@@ -26,22 +26,52 @@
 .th-prev .card a { font-size:11px; }
 .th-prev button { padding:4px 10px; font-size:11px; }
 .th-actions { margin-top:14px; display:flex; gap:8px; }
+.th-group { font-size:15px; color:#e0e4ec; margin:22px 0 4px; padding-top:14px; border-top:1px solid var(--line); }
+.th-group:first-of-type { margin-top:0; padding-top:0; border-top:0; }
+.th-intro { font-size:12px; color:#6b7280; margin:0 0 12px; max-width:760px; }
+/* Dungeon editor mock: mirrors the editor's own inline styles, coloured by the --ed-* vars. */
+.ed-prev { width:340px; height:186px; border:1px solid var(--ed-line); border-radius:2px; overflow:hidden; display:flex; flex-direction:column;
+           background:var(--ed-bg); color:var(--ed-text); font-family:'Segoe UI', system-ui, sans-serif; font-size:11px; }
+.ed-prev .tb { height:26px; flex-shrink:0; background:var(--ed-deep); border-bottom:1px solid var(--ed-btn); display:flex; align-items:center; gap:2px; padding:0 4px; }
+.ed-prev .tb span.t, .ed-prev .tb span.t-on { background:var(--ed-btn); border:1px solid var(--ed-line); border-radius:3px; color:var(--ed-text-dim); padding:1px 6px; font-size:10px; }
+.ed-prev .tb span.t-on { background:var(--ed-on); color:var(--ed-text-hi); }
+.ed-prev .tb .sep { width:1px; height:14px; background:var(--ed-line); margin:0 4px; }
+.ed-prev .tb .st { color:var(--ed-text-mute); font-size:10px; }
+.ed-prev .ed-main { flex:1; display:flex; min-height:0; }
+.ed-prev .side { width:140px; background:var(--ed-panel); border-right:1px solid var(--ed-btn); padding:5px; overflow:hidden; }
+.ed-prev .sec { font-size:9px; font-weight:600; color:var(--ed-text-dim); text-transform:uppercase; letter-spacing:.5px; margin-bottom:4px; }
+.ed-prev input { width:100%; box-sizing:border-box; background:var(--ed-input); border:1px solid var(--ed-line); border-radius:3px; color:var(--ed-text-faint);
+                 padding:1px 5px; font-size:10px; margin-bottom:4px; pointer-events:none; }
+.ed-prev .it { padding:2px 4px; border-bottom:1px solid var(--ed-btn); color:var(--ed-text); font-size:10px; }
+.ed-prev .it.on { background:var(--ed-sel); }
+.ed-prev .it .m { font-size:9px; color:var(--ed-text-mute); }
+.ed-prev .hint { color:var(--ed-text-faint); font-size:9px; text-align:center; padding:3px 0; }
+.ed-prev .btns { display:flex; gap:3px; }
+.ed-prev .b { flex:1; text-align:center; background:var(--ed-btn); border:1px solid var(--ed-line); border-radius:3px; color:var(--ed-text-btn); padding:1px 0; font-size:10px; }
+.ed-prev .b.on { background:var(--ed-on); color:var(--ed-text-hi); }
+.ed-prev .scene { flex:1; background-color:var(--ed-bg);
+  background-image:linear-gradient(var(--ed-row) 1px, transparent 1px), linear-gradient(90deg, var(--ed-row) 1px, transparent 1px),
+                   linear-gradient(var(--ed-on) 1px, transparent 1px), linear-gradient(90deg, var(--ed-on) 1px, transparent 1px);
+  background-size:14px 14px, 14px 14px, 70px 70px, 70px 70px; }
 </style>
 
 <h2>Color Scheme</h2>
 {{if .Msg}}<div class="alert alert-success">{{.Msg}}</div>{{end}}
-<p style="font-size:13px;color:#6b7280;margin-bottom:14px">Recolors the panel for every staff member. Window color tints sidebars, cards, inputs and buttons. Background color fills the page behind them. Changes preview live. Save keeps them.</p>
+<p style="font-size:13px;color:#6b7280;margin-bottom:14px">Two schemes, each for every staff member. Changes preview live. Save keeps both.</p>
 
 <form method="post" action="/theme" id="th-form">
-<div class="th-wrap">
+{{range $gi, $g := .Groups}}
+<h3 class="th-group">{{$g.Title}}</h3>
+<p class="th-intro">{{$g.Intro}}</p>
+<div class="th-wrap" data-group="{{$g.Key}}">
   <div>
-    {{range $n, $l := .Layers}}{{if $n}}<div style="height:14px"></div>{{end}}
+    {{range $n, $l := $g.Layers}}{{if $n}}<div style="height:14px"></div>{{end}}
 <div class="th-panel">
   <div class="th-head">{{$l.Title}}</div>
   <div class="th-row"><span class="lbl">Presets</span>
     <select name="{{$l.P}}Preset">
       <option value="">Custom color</option>
-      {{range $i, $p := $.Presets}}<option value="{{$i}}">{{$p.Name}}</option>{{end}}
+      {{range $i, $p := $g.Presets}}<option value="{{$i}}">{{$p.Name}}</option>{{end}}
     </select>
   </div>
   <div class="th-sep"></div>
@@ -53,6 +83,22 @@
     {{end}}
   </div>
   <div>
+    {{if eq $g.Key "editor"}}
+    <div class="ed-prev" id="ed-prev">
+      <div class="tb"><span class="t-on">Select</span><span class="t">Move</span><span class="t">Rotate</span><span class="sep"></span><span class="st">3 objects</span></div>
+      <div class="ed-main">
+        <div class="side">
+          <div class="sec">Rooms</div>
+          <input type="text" value="Search…" readonly tabindex="-1">
+          <div class="it on">Pirate Outpost<div class="m">12 objects</div></div>
+          <div class="it">Acceleration Gate<div class="m">2 objects</div></div>
+          <div class="hint">Double-click to focus</div>
+          <div class="btns"><span class="b">Add</span><span class="b on">Snap</span></div>
+        </div>
+        <div class="scene"></div>
+      </div>
+    </div>
+    {{else}}
     <div class="th-prev">
       <div class="side">
         <div class="sec">Admin</div>
@@ -66,23 +112,31 @@
         <div style="margin-top:8px"><button type="button">Button</button></div>
       </div>
     </div>
+    {{end}}
     <div class="th-actions">
       <button type="submit" name="action" value="save">Save</button>
-      <button type="submit" name="action" value="reset" onclick="return confirm('Reset the panel to {{(index .Presets 0).Name}}?')">Reset to default</button>
+      <button type="submit" name="action" value="{{$g.Reset}}" onclick="return confirm('Reset the {{$g.Title}} scheme to {{(index $g.Presets 0).Name}}?')">Reset to default</button>
     </div>
   </div>
 </div>
+{{end}}
 </form>
 
 <script>
 (function(){
-  var presets = [{{range $i, $p := .Presets}}{{if $i}},{{end}}{name:{{$p.Name}},w:[{{$p.Window.R}},{{$p.Window.G}},{{$p.Window.B}},{{$p.Window.A}}],b:[{{$p.Background.R}},{{$p.Background.G}},{{$p.Background.B}},{{$p.Background.A}}]}{{end}}];
+  // One entry per scheme group: its presets and its two layer field prefixes.
+  var groups = {
+    {{range $gi, $g := .Groups}}{{if $gi}},{{end}}{{$g.Key}}: {
+      presets: [{{range $i, $p := $g.Presets}}{{if $i}},{{end}}{w:[{{$p.Window.R}},{{$p.Window.G}},{{$p.Window.B}},{{$p.Window.A}}],b:[{{$p.Background.R}},{{$p.Background.G}},{{$p.Background.B}},{{$p.Background.A}}]}{{end}}],
+      layers: [{{range $n, $l := $g.Layers}}{{if $n}},{{end}}{p:{{$l.P}}, side:{{$l.Side}}}{{end}}]
+    }{{end}}
+  };
   var form = document.getElementById('th-form');
   var keys = ['R','G','B','A'];
   function get(p){ return keys.map(function(k){ return +form.elements[p+k].value; }); }
   function set(p, v){ keys.forEach(function(k,i){ form.elements[p+k].value = v[i]; }); }
 
-  // Port of themeVars in esp/theme.go: keep the two in step.
+  // Port of themeVars and editorThemeVars in esp/theme.go and esp/editor_theme.go: keep them in step.
   function mix(a, b, t){ return [0,1,2].map(function(i){ return a[i] + (b[i]-a[i])*t; }); }
   function shift(c, d){ if ((0.299*c[0]+0.587*c[1]+0.114*c[2])/255 > 0.5) d = -d; return c.map(function(v){ return v + d; }); }
   function hex(c){ return '#' + c.map(function(v){ v = Math.round(Math.max(0, Math.min(255, v))); return (v < 16 ? '0' : '') + v.toString(16); }).join(''); }
@@ -99,7 +153,7 @@
     function hue(t){ t = ((t % 1) + 1) % 1; if (t < 1/6) return p+(q-p)*6*t; if (t < 0.5) return q; if (t < 2/3) return p+(q-p)*(2/3-t)*6; return p; }
     return [hue(h+1/3)*255, hue(h)*255, hue(h-1/3)*255];
   }
-  function vars(w, b){
+  function espVars(w, b){
     var page = mix([0,0,0], b, b[3]/255), panel = mix(page, w, w[3]/255), btn = accent(w, 1.32, 0.245);
     return {'--bg': hex(page), '--win-deep': hex(mix(page, panel, 0.5)), '--win': hex(panel),
       '--win-hover': hex(shift(panel, 7)), '--win-sel': hex(mix(panel, btn, 0.34)),
@@ -107,27 +161,49 @@
       '--btn': hex(btn), '--btn-hi': hex(accent(w, 1.32, 0.367)),
       '--accent': hex(accent(w, 1.5, 0.596)), '--accent-hi': hex(accent(w, 1.5, 0.725))};
   }
+  function editorVars(w, b){
+    var page = mix([0,0,0], b, b[3]/255), panel = mix(page, w, w[3]/255);
+    var l = (Math.max(panel[0],panel[1],panel[2]) + Math.min(panel[0],panel[1],panel[2])) / 2 / 255;
+    function step(sm, dl){ return hex(accent(panel, sm, Math.min(1, l+dl))); }
+    function text(sm, light){ return hex(accent(panel, sm, light)); }
+    return {'--ed-bg': hex(page), '--ed-deep': hex(mix(page, panel, 0.5)), '--ed-panel': hex(panel),
+      '--ed-input': step(0.84, 0.022), '--ed-btn': step(0.79, 0.061), '--ed-line': step(0.54, 0.124),
+      '--ed-row': step(1.28, 0.092), '--ed-sel': step(1.62, 0.124), '--ed-on': step(1.08, 0.195),
+      '--ed-text': text(0.9, 0.83), '--ed-text-hi': text(2.3, 0.80), '--ed-text-btn': text(1.35, 0.667),
+      '--ed-label': text(0.74, 0.57), '--ed-text-dim': text(0.64, 0.51), '--ed-text-mute': text(0.71, 0.447),
+      '--ed-text-faint': text(0.82, 0.384)};
+  }
+  // Where each group's vars land: the ESP scheme recolors this page, the editor scheme only its preview.
+  var apply = {
+    esp: function(v){ var st = document.documentElement.style; for (var k in v) st.setProperty(k, v[k]); },
+    editor: function(v){ var el = document.getElementById('ed-prev'); if (el) for (var k in v) el.style.setProperty(k, v[k]); }
+  };
+  var derive = {esp: espVars, editor: editorVars};
 
   function same(a, b){ return a.every(function(v,i){ return v === b[i]; }); }
-  function syncPreset(p){
-    var cur = get(p), sel = form.elements[p+'Preset'];
+  function layerOf(g, side){ return g.layers.filter(function(l){ return l.side === side; })[0].p; }
+  function syncPreset(g, l){
+    var cur = get(l.p), sel = form.elements[l.p+'Preset'];
     sel.value = '';
-    presets.forEach(function(pr, i){ if (same(pr[p], cur)) sel.value = String(i); });
+    g.presets.forEach(function(pr, i){ if (same(pr[l.side], cur)) sel.value = String(i); });
   }
-  function refresh(){
-    ['w','b'].forEach(function(p){ keys.forEach(function(k){ document.getElementById('v-'+p+k).textContent = form.elements[p+k].value; }); });
-    var v = vars(get('w'), get('b')), root = document.documentElement.style;
-    for (var k in v) root.setProperty(k, v[k]);
+  function refresh(key){
+    var g = groups[key];
+    g.layers.forEach(function(l){ keys.forEach(function(k){ document.getElementById('v-'+l.p+k).textContent = form.elements[l.p+k].value; }); });
+    apply[key](derive[key](get(layerOf(g, 'w')), get(layerOf(g, 'b'))));
   }
-  ['w','b'].forEach(function(p){
-    keys.forEach(function(k){ form.elements[p+k].addEventListener('input', function(){ syncPreset(p); refresh(); }); });
-    form.elements[p+'Preset'].addEventListener('change', function(){
-      if (this.value === '') return;
-      set(p, presets[+this.value][p]); refresh();
+  Object.keys(groups).forEach(function(key){
+    var g = groups[key];
+    g.layers.forEach(function(l){
+      keys.forEach(function(k){ form.elements[l.p+k].addEventListener('input', function(){ syncPreset(g, l); refresh(key); }); });
+      form.elements[l.p+'Preset'].addEventListener('change', function(){
+        if (this.value === '') return;
+        set(l.p, g.presets[+this.value][l.side]); refresh(key);
+      });
+      syncPreset(g, l);
     });
-    syncPreset(p);
+    refresh(key);
   });
-  refresh();
 })();
 </script>
 {{end}}

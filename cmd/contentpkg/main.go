@@ -7,6 +7,7 @@
 //	go run ./cmd/contentpkg check outposts.gmpkg
 //	go run ./cmd/contentpkg import -disabled outposts.gmpkg
 //	go run ./cmd/contentpkg list
+//	go run ./cmd/contentpkg rollback <uuid>
 //	go run ./cmd/contentpkg uninstall <uuid>
 //	go run ./cmd/contentpkg sql -o install.sql outposts.gmpkg
 //
@@ -39,10 +40,12 @@ commands:
   check FILE                  validate a package and dry-run its install
   import FILE                 install or upgrade a package
   list                        list installed packages
+  rollback UUID               return an upgraded package to its newest restore point
   uninstall UUID              remove an installed package
   sql -o FILE PACKAGE         generate install SQL from a checked package (no database needed)
 
 export selection (comma-separated IDs): -dungeons -missions -spawners -offers -prefabs
+(-dungeon-spawners=false leaves the picked dungeons' spawner rules out)
 run "contentpkg <command> -h" for a command's flags
 `
 
@@ -64,6 +67,8 @@ func main() {
 		err = runImport(args, false)
 	case "list":
 		err = runList(args)
+	case "rollback":
+		err = runRollback(args)
 	case "uninstall":
 		err = runUninstall(args)
 	case "sql":
@@ -165,6 +170,7 @@ func runExport(args []string) error {
 	fs, cfg := newFlags("export")
 	out := fs.String("o", "", "output .gmpkg file (required)")
 	dungeons := fs.String("dungeons", "", "dungeon IDs")
+	dunSpawners := fs.Bool("dungeon-spawners", true, "bring the spawner rules that place each -dungeons dungeon")
 	missions := fs.String("missions", "", "mission template IDs (their dungeons and chains come along)")
 	spawners := fs.String("spawners", "", "spawner IDs (their dungeons come along)")
 	offers := fs.String("offers", "", "agent offer IDs")
@@ -196,6 +202,7 @@ func runExport(args []string) error {
 	if sel.Empty() {
 		return fmt.Errorf("nothing selected: pass -dungeons, -missions, -spawners, -offers or -prefabs")
 	}
+	sel.DungeonSpawners = *dunSpawners
 	opt := contentpkg.ExportOptions{UUID: *uuid, Name: *name, Version: *version, Author: *author, Description: *desc}
 	if *readme != "" {
 		b, err := os.ReadFile(*readme)
@@ -228,7 +235,53 @@ func runExport(args []string) error {
 	m := pkg.Manifest
 	fmt.Printf("wrote %s: %s %s (format %d, uuid %s)\n", *out, m.Name, m.Version, m.Format, m.UUID)
 	printCounts(pkg.Counts())
+	if sel.DungeonSpawners {
+		ids, err := contentpkg.DungeonSpawnerIDs(c, db, sel.Dungeons)
+		if err != nil {
+			return err
+		}
+		picked := map[int64]bool{}
+		for _, id := range sel.Spawners {
+			picked[id] = true
+		}
+		var came []string
+		for _, id := range ids {
+			if !picked[id] {
+				came = append(came, strconv.FormatInt(id, 10))
+			}
+		}
+		if len(came) > 0 {
+			fmt.Printf("spawner rules with the picked dungeons: %s\n", strings.Join(came, ", "))
+		}
+	}
+	printLinks(pkg)
 	return nil
+}
+
+// printLinks lists each dungeon with the missions and spawner rules that use it.
+func printLinks(pkg *contentpkg.Package) {
+	l := pkg.DungeonLinks()
+	if len(l.Dungeons) == 0 && len(l.NoDungeon) == 0 {
+		return
+	}
+	fmt.Println("dungeons and what uses them:")
+	for _, d := range l.Dungeons {
+		fmt.Printf("  %s %s (%d room(s))\n", d.Key, d.Name, d.Rooms)
+		for _, m := range d.Missions {
+			fmt.Printf("    mission %s %s, starts in room %d\n", m.Key, m.Name, m.Room)
+		}
+		for _, s := range d.Spawners {
+			state := ""
+			if !s.Enabled {
+				state = " [off]"
+			}
+			fmt.Printf("    spawner %s %s%s: up to %d site(s), %d per system, %s, sec %s, %s\n",
+				s.Key, s.Name, state, s.Sites, s.PerSystem, s.Where, s.Security, s.Placement)
+		}
+	}
+	for _, m := range l.NoDungeon {
+		fmt.Printf("  no dungeon: mission %s %s\n", m.Key, m.Name)
+	}
 }
 
 func printCounts(c map[string]int) {
@@ -297,6 +350,10 @@ func runImport(args []string, dryRun bool) error {
 		verb = "upgraded " + rep.PrevVersion + " to"
 	}
 	fmt.Printf("%s %s %s (%s)\n", verb, rep.Name, rep.Version, rep.UUID)
+	if rep.RestorePoint != "" {
+		fmt.Println(rep.RestorePoint)
+	}
+	printLinks(pkg)
 	printReport(rep)
 	if !dryRun && len(rep.TypeIDs) > 0 {
 		fmt.Println("custom NPC types changed: restart the server so it loads them")
@@ -365,6 +422,35 @@ func runList(args []string) error {
 		fmt.Printf("    %d dungeon(s), %d mission(s), %d spawner(s), %d offer(s), %d prefab(s), %d NPC type(s)\n",
 			p.RowCount("dunDungeons"), p.RowCount("missionTemplates"), p.RowCount("dunSpawners"),
 			p.RowCount("agtOffers"), p.RowCount("dunPrefabs"), p.RowCount("invTypes"))
+		if p.Rollback != nil {
+			fmt.Printf("    restore point: %s, saved %s\n", p.Rollback.Version, p.Rollback.CreatedAt.Format("2006-01-02 15:04"))
+		}
+	}
+	return nil
+}
+
+func runRollback(args []string) error {
+	fs, cfg := newFlags("rollback")
+	fs.Parse(args)
+	if fs.NArg() != 1 {
+		return fmt.Errorf("rollback needs a package UUID (see contentpkg list)")
+	}
+	db, err := openDB(*cfg)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	c, cancel := ctx()
+	defer cancel()
+	rep, err := contentpkg.Rollback(c, db, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("rolled back %s to %s: %d row(s) restored, %d added back, %d removed\n", rep.Name, rep.Version,
+		contentpkg.Total(rep.Updated), contentpkg.Total(rep.Created), contentpkg.Total(rep.Removed))
+	printReport(rep)
+	if len(rep.TypeIDs) > 0 {
+		fmt.Println("custom NPC types changed: restart the server")
 	}
 	return nil
 }

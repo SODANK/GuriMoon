@@ -617,3 +617,76 @@ func (nopQueryer) QueryRowContext(context.Context, string, ...any) *sql.Row { re
 func (nopQueryer) ExecContext(context.Context, string, ...any) (sql.Result, error) {
 	return nil, errors.New("no database")
 }
+
+func TestSnapRowsRoundTrip(t *testing.T) {
+	in := map[string]prevRow{"d12": {table: "dunDungeons", id: 900}, "t3": {table: "invTypes", id: 100004}}
+	s, err := encodeSnapRows(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := decodeSnapRows(s)
+	if err != nil || len(out) != 2 || out["d12"] != in["d12"] || out["t3"] != in["t3"] {
+		t.Fatalf("round trip %v -> %s -> %v (%v)", in, s, out, err)
+	}
+	if out, err := decodeSnapRows(""); err != nil || out != nil {
+		t.Fatalf("empty registry: %v %v", out, err)
+	}
+}
+
+func TestDungeonLinks(t *testing.T) {
+	l := samplePackage().DungeonLinks()
+	if len(l.Dungeons) != 1 || len(l.NoDungeon) != 0 {
+		t.Fatalf("links %+v", l)
+	}
+	d := l.Dungeons[0]
+	if d.Key != "d1" || d.Rooms != 1 || len(d.Missions) != 1 || d.Missions[0].Key != "m8" || d.Missions[0].Room != 1 {
+		t.Fatalf("dungeon link %+v", d)
+	}
+	if len(d.Spawners) != 1 {
+		t.Fatalf("spawner links %+v", d.Spawners)
+	}
+	s := d.Spawners[0]
+	if s.Key != "s9" || s.Sites != 3 || s.PerSystem != 1 || s.Where != "1 region(s)" || s.Security != "-1.0 to 1.0" ||
+		s.Placement != "planet" || !s.Enabled {
+		t.Fatalf("spawner link %+v", s)
+	}
+	if l.MissionCount() != 1 || l.SpawnerCount() != 1 {
+		t.Fatalf("counts %d %d", l.MissionCount(), l.SpawnerCount())
+	}
+}
+
+func TestMissionChecks(t *testing.T) {
+	if w := missionChecks(samplePackage()); len(w) != 0 {
+		t.Fatalf("sample warns: %v", w)
+	}
+	cases := []struct {
+		name string
+		edit func(p *Package)
+		want string
+	}{
+		{"no dungeon", func(p *Package) { p.Missions[0]["dungeonVID"] = nil }, "kill mission with no dungeon"},
+		{"no rooms", func(p *Package) { p.Dungeons[0].Rooms = nil }, "has no rooms"},
+		{"target not placed", func(p *Package) {
+			p.Missions[0]["completionType"] = "killTarget"
+			p.Missions[0]["targetTypeID"] = int64(34)
+		}, "cannot be completed"},
+	}
+	for _, c := range cases {
+		p := samplePackage()
+		c.edit(p)
+		w := missionChecks(p)
+		if len(w) != 1 || !strings.Contains(w[0], c.want) {
+			t.Errorf("%s: %v", c.name, w)
+		}
+		if c.name == "no dungeon" && len(p.DungeonLinks().NoDungeon) != 1 {
+			t.Errorf("no dungeon: links do not list the mission")
+		}
+	}
+	// A placed target is fine, by base typeID or by custom type key.
+	p := samplePackage()
+	p.Missions[0]["completionType"] = "killTarget"
+	p.Missions[0]["targetTypeID"] = "@n100001"
+	if w := missionChecks(p); len(w) != 0 {
+		t.Fatalf("placed target warns: %v", w)
+	}
+}

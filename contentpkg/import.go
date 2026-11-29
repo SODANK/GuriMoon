@@ -18,9 +18,16 @@ type ImportOptions struct {
 	// Disabled installs new mission templates, spawners and offers with enabled = 0. Rows that
 	// replace an installed version keep their current enabled state.
 	Disabled bool
+
+	// restoreSnap is the restore point Rollback is installing. It is used up in the same
+	// transaction, no new restore point is saved, and rows take the saved enabled state.
+	restoreSnap int64
+	// restoreIDs is the saved version's registry: a row the upgrade deleted comes back under its
+	// old ID when that ID is still free.
+	restoreIDs map[string]prevRow
 }
 
-// Report describes an install, upgrade or uninstall.
+// Report describes an install, upgrade, rollback or uninstall.
 type Report struct {
 	UUID        string
 	Name        string
@@ -28,10 +35,14 @@ type Report struct {
 	PrevVersion string
 	Upgrade     bool
 	DryRun      bool
-	Created     map[string]int // table -> rows added
-	Updated     map[string]int // table -> rows replaced in place
-	Removed     map[string]int // table -> rows deleted
-	Warnings    []string
+	// RestorePoint is set when an upgrade saves the installed version as a restore point.
+	RestorePoint string
+	// Rollback is set when the install restored a restore point.
+	Rollback bool
+	Created  map[string]int // table -> rows added
+	Updated  map[string]int // table -> rows replaced in place
+	Removed  map[string]int // table -> rows deleted
+	Warnings []string
 	// Review lists what the package pays out (ISK, LP, items, bounties, live sites), for the
 	// admin to read before installing.
 	Review []string
@@ -110,6 +121,19 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	}
 	pkg = orderedPackage(pkg)
 	rep := newReport()
+	rep.Rollback = opt.restoreSnap != 0
+	// An upgrade first saves the installed version, as it is live now, as a restore point.
+	// Export reads outside the install transaction, which has not started yet.
+	var restore *snapshot
+	if !rep.Rollback {
+		if restore, err = snapshotPackage(ctx, db, pkg.Manifest.UUID, rep); err != nil {
+			return nil, err
+		}
+		if restore != nil {
+			rep.RestorePoint = fmt.Sprintf("%s %s is saved as a restore point; Roll back on the Installed tab returns to it",
+				restore.name, restore.version)
+		}
+	}
 	counters := counterSnapshot(ctx, db)
 	committed := false
 	defer func() {
@@ -152,6 +176,10 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 		return nil, err
 	}
 	rep.Review = review(ctx, tx, pkg)
+	rep.Warnings = append(rep.Warnings, missionChecks(pkg)...)
+	if err := im.warnLookalikeDungeons(pkg); err != nil {
+		return nil, err
+	}
 
 	// Rows the installed version owns that this version dropped go first, so unique keys
 	// (one loot row per item) are free before the new rows arrive.
@@ -162,6 +190,9 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 		}
 	}
 	if err := liveDungeonUse(ctx, tx, idsOf(removed, tDungeon)); err != nil {
+		return nil, err
+	}
+	if err := liveSpawnerUse(ctx, tx, idsOf(removed, tSpawner)); err != nil {
 		return nil, err
 	}
 	dropTypes, err := deleteRows(ctx, tx, removed, ownedScope(im.prev), rep)
@@ -218,6 +249,15 @@ func Import(ctx context.Context, db *sql.DB, pkg *Package, opt ImportOptions) (*
 	}
 	if err := im.writeRegistry(pkg); err != nil {
 		return nil, err
+	}
+	if rep.Rollback {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM contentPackageSnapshots WHERE snapID = ?`, opt.restoreSnap); err != nil {
+			return nil, err
+		}
+	} else if restore != nil {
+		if err := saveSnapshot(ctx, tx, m.UUID, restore); err != nil {
+			return nil, err
+		}
 	}
 	sort.Slice(rep.TypeIDs, func(i, j int) bool { return rep.TypeIDs[i] < rep.TypeIDs[j] })
 	if opt.DryRun {
@@ -364,6 +404,10 @@ func (im *importer) columns(t *tableSpec) (map[string]bool, error) {
 // enabledOverride returns the enabled value a mission or spawner installs with.
 func (im *importer) enabledOverride(key string) map[string]any {
 	ov := map[string]any{}
+	if im.opt.restoreSnap != 0 {
+		// A rollback restores the saved enabled state, not the one the replaced version had.
+		return ov
+	}
 	if v, ok := im.carry[key]; ok {
 		ov["enabled"] = v
 	} else if im.opt.Disabled {
@@ -378,7 +422,7 @@ func (im *importer) enabledOverride(key string) map[string]any {
 func (im *importer) reuse(t *tableSpec, key string, parentID int64) (int64, error) {
 	p, ok := im.prev[key]
 	if !ok || !strings.EqualFold(p.table, t.name) || (t == tType && p.id < CustomTypeFloor) {
-		return 0, nil
+		return im.restoredID(t, key)
 	}
 	cols, err := im.columns(t)
 	if err != nil {
@@ -424,6 +468,22 @@ func (im *importer) reuse(t *tableSpec, key string, parentID int64) (int64, erro
 		return 0, err
 	}
 	return p.id, nil
+}
+
+// restoredID returns the ID a rollback gives a row the upgrade deleted: its ID in the restore
+// point's registry, when no row holds that ID now. 0 lets the table assign one.
+func (im *importer) restoredID(t *tableSpec, key string) (int64, error) {
+	r, ok := im.opt.restoreIDs[key]
+	if !ok || t.pk == "" || !strings.EqualFold(r.table, t.name) || r.id <= 0 ||
+		(t == tType && r.id < CustomTypeFloor) {
+		return 0, nil
+	}
+	var one int
+	err := im.tx.QueryRowContext(im.ctx, fmt.Sprintf("SELECT 1 FROM %s WHERE %s = ?", t.name, t.pk), r.id).Scan(&one)
+	if err == sql.ErrNoRows {
+		return r.id, nil
+	}
+	return 0, err
 }
 
 // count adds a written row to the report: replaced when the installed version had the key.
@@ -883,6 +943,13 @@ func deleteRows(ctx context.Context, q queryer, rows map[string]prevRow, own own
 			return nil, err
 		}
 	}
+	// A spawner goes with its site rows, as on the Dungeon Spawners page. liveSpawnerUse has
+	// refused already when one of them is still uncleared.
+	if ids := byTable[tSpawner.name]; len(ids) > 0 && tableExists(ctx, q, "dunOpenSites") {
+		if err := exec("open sites", "DELETE FROM dunOpenSites WHERE spawnerID IN ("+idList(ids)+")"); err != nil {
+			return nil, err
+		}
+	}
 	for _, t := range []*tableSpec{tMission, tSpawner, tOffer, tPrefab} {
 		if ids := byTable[t.name]; len(ids) > 0 {
 			if err := exec(t.name, "DELETE FROM "+t.name+" WHERE "+t.pk+" IN ("+idList(ids)+")"); err != nil {
@@ -980,6 +1047,82 @@ func prefabUses(ctx context.Context, q queryer, typeID int64) int {
 		}
 	}
 	return n
+}
+
+// liveSpawnerUse returns an error naming the spawner rules that still have an uncleared site.
+func liveSpawnerUse(ctx context.Context, q queryer, ids []int64) error {
+	if len(ids) == 0 || !tableExists(ctx, q, "dunOpenSites") {
+		return nil
+	}
+	var sites int
+	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM dunOpenSites WHERE clearedAt IS NULL AND spawnerID IN ("+
+		idList(ids)+")").Scan(&sites); err != nil {
+		return err
+	}
+	if sites > 0 {
+		return fmt.Errorf("spawner rule(s) %s would be removed but keep %d open site(s); "+
+			"despawn the sites on Dungeon Spawners first", idList(ids), sites)
+	}
+	return nil
+}
+
+// warnLookalikeDungeons warns when a dungeon of the package looks like one this server already
+// has (same name, rooms and objects), installed from another package or authored here. The
+// package still installs its own copy; its missions and spawner rules use that copy.
+func (im *importer) warnLookalikeDungeons(pkg *Package) error {
+	if len(pkg.Dungeons) == 0 {
+		return nil
+	}
+	mine := map[int64]bool{}
+	for _, id := range idsOf(im.prev, tDungeon) {
+		mine[id] = true
+	}
+	hasRegistry := tableExists(im.ctx, im.tx, "contentPackageRows")
+	for _, d := range pkg.Dungeons {
+		if _, upgrade := im.prev[d.Dungeon.Key()]; upgrade {
+			continue
+		}
+		name := asString(d.Dungeon["dungeonVName"])
+		rows, err := im.tx.QueryContext(im.ctx, `
+			SELECT d.dungeonVID,
+			       (SELECT COUNT(*) FROM dunRooms r WHERE r.dungeonVID = d.dungeonVID),
+			       (SELECT COUNT(*) FROM dunObjects o JOIN dunRooms r ON r.roomID = o.roomID
+			         WHERE r.dungeonVID = d.dungeonVID)
+			  FROM dunDungeons d WHERE d.dungeonVName = ? ORDER BY d.dungeonVID`, name)
+		if err != nil {
+			return fmt.Errorf("look for existing dungeons: %w", err)
+		}
+		var same []int64
+		for rows.Next() {
+			var id int64
+			var rooms, objects int
+			if err := rows.Scan(&id, &rooms, &objects); err != nil {
+				rows.Close()
+				return err
+			}
+			if !mine[id] && rooms == len(d.Rooms) && objects == len(d.Objects) {
+				same = append(same, id)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range same {
+			from := "authored on this server"
+			if hasRegistry {
+				var owner string
+				if err := im.tx.QueryRowContext(im.ctx, `SELECT p.name FROM contentPackageRows r
+					JOIN contentPackages p ON p.pkgUUID = r.pkgUUID
+					WHERE r.tableName = 'dunDungeons' AND r.rowID = ? LIMIT 1`, id).Scan(&owner); err == nil {
+					from = fmt.Sprintf("from package %q", owner)
+				}
+			}
+			im.rep.warn("dungeon %q looks like dungeon %d already here (%s); this package installs its own copy, "+
+				"and its missions and spawner rules use that copy", name, id, from)
+		}
+	}
+	return nil
 }
 
 // liveDungeonUse returns an error naming the dungeons that players are in right now.

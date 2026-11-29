@@ -96,6 +96,8 @@ func contentTypesChanged(ids []int64) {
 type contentExportForm struct {
 	Name, Version, Author, Description, Readme, UUID string
 	Dungeons, Missions, Spawners, Offers, Prefabs    map[int64]bool
+	// DungeonSpawners brings each picked dungeon's spawner rules along (on by default).
+	DungeonSpawners bool
 }
 
 func parseIDs(vals []string) []int64 {
@@ -166,7 +168,8 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	data := map[string]any{"Page": "content-packages"}
-	form := contentExportForm{Version: "1.0"}
+	form := contentExportForm{Version: "1.0", DungeonSpawners: true}
+	var bundled []int64 // spawner rules the picked dungeons brought, not picked themselves
 	q := r.URL.Query()
 	form.Dungeons = idSet(parseIDs(q["dungeon"]))
 	form.Missions = idSet(parseIDs(q["mission"]))
@@ -196,13 +199,15 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 				form = contentExportForm{
 					Name: r.FormValue("name"), Version: r.FormValue("version"), Author: r.FormValue("author"),
 					Description: r.FormValue("description"), Readme: r.FormValue("readme"), UUID: r.FormValue("uuid"),
+					DungeonSpawners: r.FormValue("dunspawners") == "1",
 				}
 				sel := contentpkg.Selection{
-					Dungeons: parseIDs(r.Form["dungeon"]),
-					Missions: parseIDs(r.Form["mission"]),
-					Spawners: parseIDs(r.Form["spawner"]),
-					Offers:   parseIDs(r.Form["offer"]),
-					Prefabs:  parseIDs(r.Form["prefab"]),
+					Dungeons:        parseIDs(r.Form["dungeon"]),
+					Missions:        parseIDs(r.Form["mission"]),
+					Spawners:        parseIDs(r.Form["spawner"]),
+					Offers:          parseIDs(r.Form["offer"]),
+					Prefabs:         parseIDs(r.Form["prefab"]),
+					DungeonSpawners: form.DungeonSpawners,
 				}
 				form.Dungeons, form.Missions, form.Spawners = idSet(sel.Dungeons), idSet(sel.Missions), idSet(sel.Spawners)
 				form.Offers, form.Prefabs = idSet(sel.Offers), idSet(sel.Prefabs)
@@ -229,7 +234,20 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				data["ExportPreview"] = pkg
+				data["ExportLinks"] = pkg.DungeonLinks()
 				data["ExportWarnings"] = warnings
+				if sel.DungeonSpawners {
+					ids, err := contentpkg.DungeonSpawnerIDs(ctx, s.db, sel.Dungeons)
+					if err != nil {
+						fail(err)
+						break
+					}
+					for _, id := range ids {
+						if !form.Spawners[id] {
+							bundled = append(bundled, id)
+						}
+					}
+				}
 				if form.UUID == "" {
 					if owner := contentpkg.PackageOf(ctx, s.db, sel); owner != "" {
 						data["ExportOwner"] = owner
@@ -263,6 +281,7 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 				data["ImportToken"] = storePending(raw)
 				data["ImportFile"] = hdr.Filename
 				data["ImportPkg"] = pkg
+				data["ImportLinks"] = pkg.DungeonLinks()
 				data["ImportReport"] = rep
 				data["ImportRows"] = reportRows(rep)
 				data["ImportDisabled"] = disabled
@@ -293,6 +312,9 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 				}
 				data["Result"] = fmt.Sprintf("%s %s %s: %d row(s) added, %d replaced, %d removed.", verb, rep.Name,
 					rep.Version, contentpkg.Total(rep.Created), contentpkg.Total(rep.Updated), contentpkg.Total(rep.Removed))
+				if rep.RestorePoint != "" {
+					data["Result"] = data["Result"].(string) + " " + rep.RestorePoint + "."
+				}
 				data["ResultReport"] = rep
 
 			case "uninstall":
@@ -304,6 +326,19 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 				}
 				contentTypesChanged(rep.TypeIDs)
 				data["Result"] = fmt.Sprintf("Uninstalled %s %s: %d row(s) removed.", rep.Name, rep.Version,
+					contentpkg.Total(rep.Removed))
+				data["ResultReport"] = rep
+
+			case "rollback":
+				tab = "installed"
+				rep, err := contentpkg.Rollback(ctx, s.db, r.FormValue("uuid"))
+				if err != nil {
+					fail(fmt.Errorf("rollback: %w", err))
+					break
+				}
+				contentTypesChanged(rep.TypeIDs)
+				data["Result"] = fmt.Sprintf("Rolled back %s to %s: %d row(s) restored, %d added back, %d removed.",
+					rep.Name, rep.Version, contentpkg.Total(rep.Updated), contentpkg.Total(rep.Created),
 					contentpkg.Total(rep.Removed))
 				data["ResultReport"] = rep
 
@@ -324,6 +359,17 @@ func (s *Server) handleContentPackages(w http.ResponseWriter, r *http.Request) {
 	}
 	if tab == "" {
 		tab = "export"
+	}
+	if len(bundled) > 0 {
+		names := map[int64]string{}
+		for _, it := range catalog.Spawners {
+			names[it.ID] = it.Name
+		}
+		var list []string
+		for _, id := range bundled {
+			list = append(list, fmt.Sprintf("%s (%d)", names[id], id))
+		}
+		data["ExportBundled"] = list
 	}
 	data["Lists"] = []contentListView{
 		{"Dungeons", "dungeon", catalog.Dungeons, form.Dungeons},

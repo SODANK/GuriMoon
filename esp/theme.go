@@ -161,44 +161,76 @@ func themeCSS() template.CSS {
 	return template.CSS(b.String())
 }
 
-// handleTheme serves the colour scheme page and saves or resets the scheme on POST.
+// handleTheme serves the colour scheme page and saves or resets the schemes on
+// POST. The page holds two groups: the ESP pages and the dungeon editor. Save
+// keeps both; each group's reset button resets only that group.
 func (s *Server) handleTheme(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	if r.Method == http.MethodPost {
-		msg := "Color scheme saved."
-		win, bg := themePresets[0].Window, themePresets[0].Background
-		if r.FormValue("action") == "reset" {
-			msg = "Color scheme reset to " + themePresets[0].Name + "."
-		} else {
-			win, bg = themeFormLayer(r, "w"), themeFormLayer(r, "b")
+		type write struct {
+			key string
+			l   themeLayer
 		}
-		if err := evedb.SetServerSetting(ctx, s.db, themeWindowKey, win.setting()); err != nil {
-			msg = "Save failed: " + err.Error()
-		} else if err := evedb.SetServerSetting(ctx, s.db, themeBackgroundKey, bg.setting()); err != nil {
-			msg = "Save failed: " + err.Error()
+		var writes []write
+		msg := "Color schemes saved."
+		switch r.FormValue("action") {
+		case "reset":
+			msg = "ESP color scheme reset to " + themePresets[0].Name + "."
+			writes = []write{{themeWindowKey, themePresets[0].Window}, {themeBackgroundKey, themePresets[0].Background}}
+		case "reset-editor":
+			msg = "Dungeon editor color scheme reset to " + editorThemePresets[0].Name + "."
+			writes = []write{{editorThemeWindowKey, editorThemePresets[0].Window}, {editorThemeBackgroundKey, editorThemePresets[0].Background}}
+		default:
+			writes = []write{
+				{themeWindowKey, themeFormLayer(r, "w")}, {themeBackgroundKey, themeFormLayer(r, "b")},
+				{editorThemeWindowKey, themeFormLayer(r, "ew")}, {editorThemeBackgroundKey, themeFormLayer(r, "eb")},
+			}
+		}
+		for _, wr := range writes {
+			if err := evedb.SetServerSetting(ctx, s.db, wr.key, wr.l.setting()); err != nil {
+				msg = "Save failed: " + err.Error()
+				break
+			}
 		}
 		http.Redirect(w, r, "/theme?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 		return
 	}
 
 	win, bg := loadTheme()
+	ewin, ebg := loadEditorTheme()
 	s.render(w, "theme.html", map[string]any{
 		"Page": "theme",
-		"Layers": []themeFormSection{
-			{"Window color", "w", win},
-			{"Background color", "b", bg},
+		"Groups": []themeFormGroup{
+			{
+				Key: "esp", Title: "ESP pages", Reset: "reset", Presets: themePresets,
+				Intro:  "Recolors the panel for every staff member. Window color tints sidebars, cards, inputs and buttons. Background color fills the page behind them.",
+				Layers: []themeFormSection{{"Window color", "w", "w", win}, {"Background color", "b", "b", bg}},
+			},
+			{
+				Key: "editor", Title: "Dungeon editor", Reset: "reset-editor", Presets: editorThemePresets,
+				Intro:  "Recolors the 3D dungeon editor (/editor/). Window color tints its panels, inputs, buttons and text. Background color fills the 3D scene and grid. Reload an open editor to pick up a saved change.",
+				Layers: []themeFormSection{{"Window color", "ew", "w", ewin}, {"Background color", "eb", "b", ebg}},
+			},
 		},
-		"Presets": themePresets,
-		"Msg":     r.URL.Query().Get("msg"),
+		"Msg": r.URL.Query().Get("msg"),
 	})
 }
 
-// themeFormSection is one slider panel on the theme page; P prefixes its field names.
+// themeFormGroup is one scheme on the theme page: its layer panels, presets and reset action.
+type themeFormGroup struct {
+	Key, Title, Intro, Reset string
+	Presets                  []themePreset
+	Layers                   []themeFormSection
+}
+
+// themeFormSection is one slider panel on the theme page. P prefixes its field
+// names; Side is "w" or "b", the preset layer it maps to.
 type themeFormSection struct {
 	Title string
 	P     string
+	Side  string
 	L     themeLayer
 }
 
