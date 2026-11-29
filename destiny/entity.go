@@ -1771,6 +1771,16 @@ func (e *Entity) Pos() Vec3 {
 	return e.Manager.Pos
 }
 
+// Vel returns the entity's current velocity, safe for concurrent access.
+func (e *Entity) Vel() Vec3 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.Manager == nil {
+		return Vec3{}
+	}
+	return e.Manager.Vel
+}
+
 // WarpAwarePos is Pos, except mid-warp, where Pos still holds the tunnel entry:
 // there it is the modelled position along the warp (Manager.warpPos). Thread-safe.
 func (e *Entity) WarpAwarePos() Vec3 {

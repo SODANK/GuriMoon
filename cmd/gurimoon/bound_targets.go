@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
 	evedb "gurimoon/db"
+	"gurimoon/destiny"
 	"gurimoon/dogma"
 	"gurimoon/marshal"
 	_ "gurimoon/modules"
@@ -194,7 +196,8 @@ func boundAddTarget(cc *callCtx) error {
 				maxRange *= evedb.GetCharImplantMults(lockCtx, sqldb, charID).TargetRange
 				if dist := tpos.Sub(ds.dm.Pos).Len(); dist > maxRange {
 					ds.targetMu.Unlock()
-					log.Printf("[%s] bound.AddTarget: target %d out of range (dist=%.0f max=%.0f)", addr, tid, dist, maxRange)
+					log.Printf("[%s] bound.AddTarget: target %d out of range (dist=%.0f max=%.0f) %s",
+						addr, tid, dist, maxRange, lockRangeDiag(ds, tid, ds.dm.Pos, tpos))
 					group, _ := lockTargetLabel(lockCtx, sqldb, ds, tid)
 					return refuseLockQuiet(cc, autoLockBack, "TargetNotWithinRange", map[string]marshal.PyRep{
 						"targetGroupName": marshal.PyString{Value: group},
@@ -317,6 +320,8 @@ func boundAddTarget(cc *callCtx) error {
 		// A target that moved out of range during the timer is not locked.
 		if lockMaxRange > 0 {
 			if dist := tpos.Sub(ds.entity.Pos()).Len(); dist > lockMaxRange {
+				log.Printf("[%s] bound.AddTarget: target %d out of range at lock time (dist=%.0f max=%.0f) %s",
+					addr, tid, dist, lockMaxRange, lockRangeDiag(ds, tid, ds.entity.Pos(), tpos))
 				dropPending()
 				nameCtx, nameCancel := context.WithTimeout(context.Background(), 3*time.Second)
 				group, _ := lockTargetLabel(nameCtx, sqldb, ds, tid)
@@ -514,4 +519,43 @@ func boundClearTargets(cc *callCtx) error {
 		}
 	}
 	return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
+}
+
+// lockRangeDiag describes both ends of a refused lock for the log: where the server holds the
+// pilot's ship and the target, how they are moving, whether either is in warp, and whether the
+// pilot's ballpark holds the target ball. A refusal at a range the client does not show means
+// one of the two server positions has left the client's; these fields say which.
+func lockRangeDiag(ds *destinyConn, tid uint32, shipPos, tpos destiny.Vec3) string {
+	out := fmt.Sprintf("ship=(%.0f,%.0f,%.0f) target=(%.0f,%.0f,%.0f)",
+		shipPos.X, shipPos.Y, shipPos.Z, tpos.X, tpos.Y, tpos.Z)
+	if ds.entity != nil {
+		v := ds.entity.Vel()
+		out += fmt.Sprintf(" shipVel=%.0f shipWarp=%v stampLead=%d knowsTarget=%v",
+			v.Len(), ds.entity.IsInWarp(), ds.entity.StampLead(), ds.entity.KnowsBall(tid))
+	}
+	if ds.solarSystem == nil {
+		return out
+	}
+	te := ds.solarSystem.GetEntity(tid)
+	if te == nil {
+		return out + " target=non-entity"
+	}
+	tv := te.Vel()
+	wp := te.WarpAwarePos()
+	out += fmt.Sprintf(" targetVel=(%.0f,%.0f,%.0f)|%.0f targetWarp=%v targetWarpPos=(%.0f,%.0f,%.0f) targetMode=%s",
+		tv.X, tv.Y, tv.Z, tv.Len(), te.IsInWarp(), wp.X, wp.Y, wp.Z, targetKind(te))
+	return out
+}
+
+// targetKind labels a lock target's controller for lockRangeDiag: a connected player, a
+// player-flagged ball with no connection (a rolebot projection), or an NPC.
+func targetKind(te *destiny.Entity) string {
+	switch {
+	case te.IsPlayer && te.Conn != nil:
+		return "player"
+	case te.IsPlayer:
+		return "bot"
+	default:
+		return "npc"
+	}
 }
