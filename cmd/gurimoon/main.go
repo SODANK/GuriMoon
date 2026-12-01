@@ -9903,6 +9903,10 @@ func handleBoundCall(cc *callCtx) error {
 		return reprocessing.Handle(c, addr, cs, pkt, accountID, charID, derefStation(stationID), sqldb)
 	case "GetQuote":
 		return reprocessing.Handle(c, addr, cs, pkt, accountID, charID, derefStation(stationID), sqldb)
+	case "GetQuotes":
+		// form.ReprocessingDialog (svc.reprocessing.ReprocessDlg: the item menu's Refine /
+		// Reprocess) asks for every listed item at once; None here crashes its quote list and OK.
+		return reprocessing.Handle(c, addr, cs, pkt, accountID, charID, derefStation(stationID), sqldb)
 	case "Reprocess":
 		return reprocessing.Handle(c, addr, cs, pkt, accountID, charID, derefStation(stationID), sqldb)
 	case "GetOptionsForItemTypes":
