@@ -1,0 +1,102 @@
+package character
+
+import (
+	"embed"
+	"log"
+	"sort"
+	"strings"
+
+	evedb "gurimoon/db"
+	"gurimoon/marshal"
+	evenet "gurimoon/net"
+	"gurimoon/server"
+)
+
+// Client UI patches pushed as OnRemoteExecute at the character list, so a client needs nothing
+// installed. Each clientpatches/<name>.py defines _gm_<name>(), which patches client classes and
+// returns 1, or returns 0 when the patch is already in place: a relog in the same client process,
+// or a copy an older cmd/clientpatch installed into the client's script folder. server_settings
+// clientPatches.<name> = 0 stops pushing one to clients that log in afterwards; a client that
+// already has it keeps it until restarted. cmd/clientpatch deletes copies older versions installed.
+//
+//go:embed clientpatches/*.py
+var clientPatchFS embed.FS
+
+// clientPatchRunner calls one patch function and logs the outcome through the client's own log,
+// since svc.debug.Exec sends print output and its own tracebacks to a buffer nobody reads. It is
+// exec'd with the debug module as globals and a session dict as locals, so it takes the patch
+// function as an argument rather than naming it.
+const clientPatchRunner = `
+def _gmClientPatch(name, fn):
+    import log
+    try:
+        if fn():
+            log.general.Log('GuriMoon client patch %s applied' % name)
+    except:
+        log.LogException(extraText='GuriMoon client patch %s failed to apply' % name, toAlertSvc=0, toMsgWindow=0)
+`
+
+type clientPatch struct {
+	name   string
+	source string // Python 2.3, LF line ends
+}
+
+var clientPatches = loadClientPatches()
+
+// loadClientPatches reads the embedded patches. A file without its _gm_<name>() function is
+// skipped with a log line (TestClientPatchesWellFormed catches it first).
+func loadClientPatches() []clientPatch {
+	entries, err := clientPatchFS.ReadDir("clientpatches")
+	if err != nil {
+		log.Printf("client patches: %v", err)
+		return nil
+	}
+	var out []clientPatch
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".py") {
+			continue
+		}
+		b, err := clientPatchFS.ReadFile("clientpatches/" + e.Name())
+		if err != nil {
+			log.Printf("client patches: %v", err)
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".py")
+		// A Windows checkout may hand go:embed CRLF files; Python 2.3 source must be LF.
+		src := strings.ReplaceAll(string(b), "\r\n", "\n")
+		if !strings.Contains(src, "\ndef _gm_"+name+"():\n") {
+			log.Printf("client patches: %s has no _gm_%s() function, not pushed", e.Name(), name)
+			continue
+		}
+		out = append(out, clientPatch{name: name, source: src})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+// clientPatchArgs is OnRemoteExecute's argument tuple for one patch: the runner, the patch source
+// and the call. One notification per patch, so a syntax error in one cannot stop the others.
+func clientPatchArgs(p clientPatch) marshal.PyTuple {
+	code := clientPatchRunner + "\n" + p.source + "\n_gmClientPatch('" + p.name + "', _gm_" + p.name + ")\n"
+	return marshal.PyTuple{Items: []marshal.PyRep{marshal.PyString{Value: code}}}
+}
+
+// clientPatchEnabled reads server_settings clientPatches.<name>; anything but 0 is on.
+func clientPatchEnabled(name string) bool {
+	v, ok := evedb.CachedSetting("clientPatches." + name)
+	return !ok || strings.TrimSpace(v) != "0"
+}
+
+// pushClientPatches sends every enabled patch. It runs before the character list answer, like
+// the portrait fix, so the patches are in place before the client enters the game.
+func pushClientPatches(c *evenet.Conn, addr string, accountID int64) {
+	for _, p := range clientPatches {
+		if !clientPatchEnabled(p.name) {
+			continue
+		}
+		if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", clientPatchArgs(p)); err != nil {
+			log.Printf("[%s] client patch %s: %v", addr, p.name, err)
+			return
+		}
+	}
+}

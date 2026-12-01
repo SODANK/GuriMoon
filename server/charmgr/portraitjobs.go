@@ -2,8 +2,8 @@ package charmgr
 
 // Bounty portraits, drawn by the players' own clients. The in-space billboards
 // fetch a Most Wanted face over HTTP (billboardMgr.py, img.eve.is/serv.asp), served
-// from data/portraits; the server has no face renderer. The optional
-// "bountyportraits" client patch (cmd/clientpatch) has a docked client ask
+// from data/portraits; the server has no face renderer. The "bountyportraits"
+// client patch (server/character/clientpatches, pushed at login) has a docked client ask
 // GetPortraitJobs for pilots the store lacks, draw each with photosvc.GetPortrait
 // and return the PNG through SubmitPortrait. A submission is accepted only from
 // the lease holder, at the leased size, once. Pixels cannot be verified, hence the

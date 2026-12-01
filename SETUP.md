@@ -393,11 +393,14 @@ already has. First set `"clientPath"` in `config.json` to the folder with
 
 ```
 go run ./cmd/audiorestore -apply
-go run ./cmd/clientpatch -apply
 ```
 
-Undo the patches with `go run ./cmd/clientpatch -uninstall -apply`. Undo the
-sounds by deleting the `res\Sound` folder it made inside the client.
+Undo the sounds by deleting the `res\Sound` folder it made inside the client.
+
+The small UI fixes (asteroid lock bracket, Ctrl+click lock spinner in space,
+jukebox tracks, info-window menus, S&I blueprint lists, bounty portraits) are sent by the server when you log in,
+so they need nothing installed. If you installed client patches with an older
+version of this repo, remove them with `go run ./cmd/clientpatch -apply`.
 
 
 ### Docker instead of steps 1, 3, 4 and 5

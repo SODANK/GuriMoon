@@ -1,10 +1,10 @@
 # ============================================================================
 #  GuriMoon client patch: asteroid lock-on bracket
 #
-#  Installed by cmd/clientpatch in the GuriMoon server repository and run
-#  from script/my_autoexec.py.  Do not edit this copy -- rerun the patcher.
-#  Python 2.3 (Stackless): no decorators, no generator expressions, no `with`,
-#  no conditional expressions, no set().
+#  Pushed by the server at the character list (server/character/clientpatches.go)
+#  and exec'd by svc.debug.OnRemoteExecute.  Python 2.3 (Stackless): no
+#  decorators, no generator expressions, no `with`, no conditional
+#  expressions, no set().  Returns 1 when applied, 0 when already in place.
 #
 #  Asteroids get no bracket in space by default (bracketMgr.DoBallsAdded
 #  ignores categoryAsteroid).  svc.bracket.OnStateChange makes a temporary one
@@ -25,17 +25,14 @@
 #  on, and cleared only once NONE of them hold -- checked a moment later, so
 #  the targeting -> targeted handover in targetMgr.OnTargetAdded (targeting 0
 #  is set before targeted 1) does not drop and rebuild it.
-#
-#  Everything is wrapped: if anything here fails the client starts exactly
-#  as it would without the patch.
 # ============================================================================
 
-print ">>> GuriMoon asteroid lock bracket patch loading..."
-
-try:
-    Import('svc')
+def _gm_asteroidlock():
+    svc = Import('svc')
 
     _alOrig = svc.bracket.OnStateChange.im_func
+    if _alOrig.func_name == '_ALOnStateChange':
+        return 0  # an earlier push, or an old cmd/clientpatch install
     _alG = _alOrig.func_globals
     _alUix = _alG['uix']
     _alState = _alG['state']
@@ -92,11 +89,4 @@ try:
         return _orig(self, itemID, flag, true)
 
     svc.bracket.OnStateChange = _ALOnStateChange
-    print ">>>   brackets: asteroid lock-on spinner survives Ctrl+click"
-
-    print ">>> GuriMoon asteroid lock bracket patch applied"
-
-except:
-    import traceback
-    traceback.print_exc()
-    print ">>> ERROR: GuriMoon asteroid lock bracket patch failed to apply (client unchanged)"
+    return 1

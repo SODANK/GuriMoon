@@ -2,8 +2,8 @@ package db
 
 // Research Facility slots: Duplicating (activity 6) and Reverse Engineering (activity 7)
 // in rented lab slots. The client ships the UI (ui/station/researchfacility,
-// ui/station/facilities) but no lobby button; a client patch (cmd/clientpatch) adds it,
-// and an unpatched client never reaches these functions.
+// ui/station/facilities) but no lobby button, and no patch ships one now, so an unpatched
+// client never reaches these functions.
 // Slots and jobs live in their own two tables and never in ramJobs, which the S&I window,
 // the RAM sweep and job counts read. Nothing outside this file reads them.
 // See docs/research-facility.md#model.

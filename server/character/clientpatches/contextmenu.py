@@ -1,10 +1,10 @@
 # ============================================================================
 #  GuriMoon client patch: info-window / link context menus
 #
-#  Installed by cmd/clientpatch in the GuriMoon server repository and run
-#  from script/my_autoexec.py.  Do not edit this copy -- rerun the patcher.
-#  Python 2.3 (Stackless): no decorators, no generator expressions, no `with`,
-#  no conditional expressions, no set().
+#  Pushed by the server at the character list (server/character/clientpatches.go)
+#  and exec'd by svc.debug.OnRemoteExecute.  Python 2.3 (Stackless): no
+#  decorators, no generator expressions, no `with`, no conditional
+#  expressions, no set().  Returns 1 when applied, 0 when already in place.
 #
 #  svc.menu.GetMenuFormItemIDTypeID builds the menu behind the little arrow
 #  in an info window title bar (infosvc.GetActionMenu passes
@@ -29,17 +29,14 @@
 #  using the client's own ShowMarketDetails / quickbar settings /
 #  SetPlayerStanding / SetCorporationStanding / corp InsertApplication.
 #  Anything the client already builds is returned untouched.
-#
-#  Everything is wrapped: if anything here fails the client starts exactly
-#  as it would without the patch.
 # ============================================================================
 
-print ">>> GuriMoon context menu patch loading..."
-
-try:
-    Import('svc')
+def _gm_contextmenu():
+    svc = Import('svc')
 
     _cmOrig = svc.menu.GetMenuFormItemIDTypeID.im_func
+    if _cmOrig.func_name == '_cmGetMenu':
+        return 0  # an earlier push, or an old cmd/clientpatch install
     _cmG = _cmOrig.func_globals
     _cmUix = _cmG['uix']
     _cmUthread = _cmG['uthread']
@@ -152,11 +149,4 @@ try:
         return res
 
     svc.menu.GetMenuFormItemIDTypeID = _cmGetMenu
-    print ">>>   menus: market / corp entries for info-window arrows"
-
-    print ">>> GuriMoon context menu patch applied"
-
-except:
-    import traceback
-    traceback.print_exc()
-    print ">>> ERROR: GuriMoon context menu patch failed to apply (client unchanged)"
+    return 1

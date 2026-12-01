@@ -1,7 +1,8 @@
 package main
 
-// Research Facility slots: the wire side of db/researchslotdb.go, reached only by a patched
-// client (cmd/clientpatch). With research.facilityEnabled off it answers the empty results.
+// Research Facility slots: the wire side of db/researchslotdb.go. The client has no lobby button
+// for the window and no patch ships one now, so only a client patched by hand reaches it. With
+// research.facilityEnabled off it answers the empty results.
 //
 // Two bound objects carry the calls, dispatched here by method name:
 //   - factoryMgr, Moniker('factory', stationID): GetResearchFacilitySlots, GetFactorySlot,

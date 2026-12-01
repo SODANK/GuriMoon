@@ -667,6 +667,7 @@ func handleGetCharactersToSelect(ctx context.Context, c *evenet.Conn, addr strin
 	log.Printf("[%s] → character.GetCharactersToSelect (accountID=%d)", addr, accountID)
 	pushPortraitFix(ctx, c, addr, accountID, sqldb)
 	pushNPCChatter(c, addr, accountID)
+	pushClientPatches(c, addr, accountID)
 	return server.SendCallRsp(c, pkt, accountID, result)
 }
 

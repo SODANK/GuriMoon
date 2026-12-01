@@ -1,10 +1,10 @@
 # ============================================================================
 #  GuriMoon client patch: bounty portraits for the billboards
 #
-#  Installed by cmd/clientpatch in the GuriMoon server repository and run
-#  from script/my_autoexec.py.  Do not edit this copy -- rerun the patcher.
-#  Python 2.3 (Stackless): no decorators, no generator expressions, no `with`,
-#  no conditional expressions, no set().
+#  Pushed by the server at the character list (server/character/clientpatches.go)
+#  and exec'd by svc.debug.OnRemoteExecute.  Python 2.3 (Stackless): no
+#  decorators, no generator expressions, no `with`, no conditional
+#  expressions, no set().  Returns 1 when applied, 0 when already in place.
 #
 #  The in-space billboards show a WANTED poster for a random Most Wanted pilot
 #  and fetch the face over HTTP (billboardMgr: img.eve.is/serv.asp?s=256&c=).
@@ -25,19 +25,28 @@
 #  with the next poll interval) and can switch the whole thing off
 #  (server_settings portraits.clientRender = 0).
 #
-#  Everything is wrapped: if anything here fails the client runs exactly as
-#  it would without the patch.
+#  One polling tasklet per client process: the flag on the photo service
+#  class survives a relog, and a copy still installed by an older
+#  cmd/clientpatch (script/gurimoon_bountyportraits.py) runs its own loop.
 # ============================================================================
 
-print ">>> GuriMoon bounty portrait patch loading..."
+def _gm_bountyportraits():
+    svc = Import('svc')
 
-try:
-    Import('svc')
-
-    _bpG = svc.photo.GetPortrait.im_func.func_globals
+    cls = svc.photo
+    if getattr(cls, '_gmBountyPortraits', 0):
+        return 0
+    _bpG = cls.GetPortrait.im_func.func_globals
     _bpBlue = _bpG['blue']
     _bpUthread = _bpG['uthread']
     _bpOs = _bpG['os']
+
+    for old in ('gurimoon_bountyportraits.py', 'eveclassic_bountyportraits.py'):
+        f = _bpBlue.os.CreateInstance('blue.ResFile')
+        if f.Open('script:/' + old, 1):
+            f.Close()
+            cls._gmBountyPortraits = 1
+            return 0
 
     def _BPReady():
         s = getattr(eve, 'session', None)
@@ -110,10 +119,6 @@ try:
                 traceback.print_exc()
                 wait = 3600
 
+    cls._gmBountyPortraits = 1
     _bpUthread.new(_BPLoop)
-    print ">>> GuriMoon bounty portrait patch applied (draws Most Wanted faces while docked)"
-
-except:
-    import traceback
-    traceback.print_exc()
-    print ">>> ERROR: GuriMoon bounty portrait patch failed to apply (client unchanged)"
+    return 1

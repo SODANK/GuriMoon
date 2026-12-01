@@ -1,10 +1,10 @@
 # ============================================================================
 #  GuriMoon client patch: jukebox playlist
 #
-#  Installed by cmd/clientpatch in the GuriMoon server repository and run
-#  from script/my_autoexec.py.  Do not edit this copy -- rerun the patcher.
-#  Python 2.3 (Stackless): no decorators, no generator expressions, no `with`,
-#  no conditional expressions, no set().
+#  Pushed by the server at the character list (server/character/clientpatches.go)
+#  and exec'd by svc.debug.OnRemoteExecute.  Python 2.3 (Stackless): no
+#  decorators, no generator expressions, no `with`, no conditional
+#  expressions, no set().  Returns 1 when applied, 0 when already in place.
 #
 #  The Jukebox plays whatever svc.audio loaded from
 #  res:/sound/music/inflight.m3u (audioService.ProcessSessionChange; nothing in
@@ -32,16 +32,13 @@
 #      at the next regular track.
 #  A track already on the list is not added twice, and a file this client
 #  does not have is skipped (checked once, on first use).
-#
-#  Everything is wrapped: if anything here fails the client starts exactly
-#  as it would without the patch.
 # ============================================================================
 
-print ">>> GuriMoon jukebox playlist patch loading..."
+def _gm_jukebox():
+    svc = Import('svc')
 
-try:
-    Import('svc')
-
+    if svc.audio.InitializeEveAmp.im_func.func_name == '_JBInitializeEveAmp':
+        return 0  # an earlier push, or an old cmd/clientpatch install
     _jbG = svc.audio.InitializeEveAmp.im_func.func_globals
     _jbPlaylist = _jbG['Playlist']
     _jbBlue = _jbG['blue']
@@ -202,7 +199,7 @@ try:
 
     # The Jukebox's Next / Prev step through its own list entries and call
     # PlayTrack directly when a row is selected, bypassing Advance.
-    Import('form')
+    form = Import('form')
 
     def _JBStep(self, step, _isExtra=_JBIsExtra):
         entries = self.sr.playlist.sr.entries
@@ -244,11 +241,4 @@ try:
 
     form.Jukebox.OnClickNext = _JBOnClickNext
     form.Jukebox.OnClickPrev = _JBOnClickPrev
-    print ">>>   jukebox: combat cues, racial themes and EVE Rock listed (select-only, not in rotation)"
-
-    print ">>> GuriMoon jukebox playlist patch applied"
-
-except:
-    import traceback
-    traceback.print_exc()
-    print ">>> ERROR: GuriMoon jukebox playlist patch failed to apply (client unchanged)"
+    return 1

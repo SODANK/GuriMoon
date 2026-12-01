@@ -1,10 +1,10 @@
 # ============================================================================
 #  GuriMoon client patch: Science & Industry blueprint lists
 #
-#  Installed by cmd/clientpatch in the GuriMoon server repository and run
-#  from script/my_autoexec.py.  Do not edit this copy -- rerun the patcher.
-#  Python 2.3 (Stackless): no decorators, no generator expressions, no `with`,
-#  no conditional expressions, no set().
+#  Pushed by the server at the character list (server/character/clientpatches.go)
+#  and exec'd by svc.debug.OnRemoteExecute.  Python 2.3 (Stackless): no
+#  decorators, no generator expressions, no `with`, no conditional
+#  expressions, no set().  Returns 1 when applied, 0 when already in place.
 #
 #  1) Corp Blueprints tab, Division combo (svc.manufacturing.GetAvailableHangars).
 #     The S&I window's own tab calls it with the default canTake=1, so a
@@ -24,27 +24,23 @@
 #       (changing Copies / Originals) stacked another filter bar and list on
 #       top of the old one.  Both tabs are now built once, and the Copies /
 #       Division filters the list reads are the visible tab's own.
-#
-#  Everything is wrapped: if anything here fails the client starts exactly
-#  as it would without the patch.
 # ============================================================================
 
-print ">>> GuriMoon industry patch loading..."
-
-try:
-    Import('svc')
-    Import('form')
+def _gm_industry():
+    svc = Import('svc')
+    form = Import('form')
 
     # ------------------------------------------------------------------
     #  1) Division combo: Query is enough.
     # ------------------------------------------------------------------
     _ipOrigHangars = svc.manufacturing.GetAvailableHangars.im_func
+    if _ipOrigHangars.func_name == '_IPGetAvailableHangars':
+        return 0  # an earlier push, or an old cmd/clientpatch install
 
     def _IPGetAvailableHangars(self, canView=1, canTake=0, _orig=_ipOrigHangars):
         return _orig(self, canView, canTake)
 
     svc.manufacturing.GetAvailableHangars = _IPGetAvailableHangars
-    print ">>>   S&I corp blueprints: divisions listed on Query role"
 
     # ------------------------------------------------------------------
     #  2) Pick Blueprint window.
@@ -129,11 +125,4 @@ def _IPLoadBlueprints(self, isMine=1):
 '''
     exec _ipSrc in _ipNS
     form.PickBlueprintWindow.LoadBlueprints = _ipNS['_IPLoadBlueprints']
-    print ">>>   S&I pick blueprint: lists without an installation, no stacked filters"
-
-    print ">>> GuriMoon industry patch applied"
-
-except:
-    import traceback
-    traceback.print_exc()
-    print ">>> ERROR: GuriMoon industry patch failed to apply (client unchanged)"
+    return 1
