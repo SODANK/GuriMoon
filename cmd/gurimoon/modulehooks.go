@@ -17,3 +17,9 @@ func runModuleBootHooks(sqldb *sql.DB, sessReg *esp.SessionRegistry, tickMgr *ti
 		start(sqldb, sessReg, tickMgr)
 	}
 }
+
+// moduleServices maps an RPC service name to an overlay module's handler. The service switch in
+// handlePacket consults it only for a name no core case claims, just before it would refuse the
+// call as unhandled, so a module adds a service without a core case and cannot shadow one.
+// Register from init(); the map is empty in a module-free build. See docs/module-seams.md.
+var moduleServices = map[string]func(cc *callCtx) error{}

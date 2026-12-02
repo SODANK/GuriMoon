@@ -4427,6 +4427,11 @@ func handlePacket(c *evenet.Conn, addr string, pkt *evenet.PyPacket, sqldb *sql.
 			return handleBoundCall(&callCtx{c: c, addr: addr, cs: cs, pkt: pkt, accountID: *accountID, charID: *charID,
 				stationID: stationID, agentBinds: agentBinds, sqldb: sqldb, ds: ds, sysMgr: sysMgr, sessReg: sessReg, npcMgr: npcMgr})
 		default:
+			// An overlay module's service (modulehooks.go); none in a module-free build.
+			if h := moduleServices[pkt.Dest.Service]; h != nil {
+				return h(&callCtx{c: c, addr: addr, cs: cs, pkt: pkt, accountID: *accountID, charID: *charID,
+					stationID: stationID, agentBinds: agentBinds, sqldb: sqldb, ds: ds, sysMgr: sysMgr, sessReg: sessReg, npcMgr: npcMgr})
+			}
 			log.Printf("[%s] CallReq: unhandled service %q method=%q — sending exception", addr, pkt.Dest.Service, cs.Method)
 			rpccov.Record(addr, pkt.Dest.Service, cs.Method, rpccov.Unhandled)
 			return server.SendCallException(c, pkt, *accountID, nil)

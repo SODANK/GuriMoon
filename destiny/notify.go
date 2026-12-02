@@ -1020,6 +1020,13 @@ func encodeModules(mods []ModuleRef) marshal.PyRep {
 	return marshal.PyList{Items: items}
 }
 
+// SlimExtraKeys, when set, returns extra keys to append to every encoded slim item (SetState,
+// AddBalls and OnSlimItemChange all go through encodeSlimItem). An overlay module sets it from
+// init(); a module that wants to share it must chain the previous value. It runs on hot destiny
+// paths, so it must be cheap (no DB) and must not repeat a core key. nil in a module-free build.
+// The client's SlimItem returns None for a missing key, so an absent key is always safe.
+var SlimExtraKeys func(s SlimItem) []marshal.DictEntry
+
 func encodeSlimItem(s SlimItem) marshal.PyRep {
 	// ballID must equal itemID for entities tracked in the destiny ball park;
 	// fall back to itemID if the caller left BallID at zero.
@@ -1152,6 +1159,10 @@ func encodeSlimItem(s SlimItem) marshal.PyRep {
 			Key:   marshal.PyString{Value: "jumps"},
 			Value: jumpsRowset,
 		})
+	}
+	// Overlay-module keys (see SlimExtraKeys); none in a module-free build.
+	if SlimExtraKeys != nil {
+		entries = append(entries, SlimExtraKeys(s)...)
 	}
 	return marshal.PyObject{
 		Type: "foo.SlimItem",

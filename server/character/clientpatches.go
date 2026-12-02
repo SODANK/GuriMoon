@@ -74,6 +74,40 @@ func loadClientPatches() []clientPatch {
 	return out
 }
 
+// moduleClientPatches holds patches overlay modules register from init() with
+// RegisterModuleClientPatch. Empty in a module-free build. They are pushed after the embedded
+// ones and obey the same clientPatches.<name> switch.
+var moduleClientPatches []clientPatch
+
+// RegisterModuleClientPatch adds an overlay module's client patch. source follows the embedded
+// patches' rules: Python 2.3, spaces not tabs, defines _gm_<name>() returning 1 when it applied
+// and 0 when already in place. name must be a plain identifier that no embedded or earlier module
+// patch uses. It returns false (with a log line) when the patch is refused. Call from init().
+func RegisterModuleClientPatch(name, source string) bool {
+	if name == "" || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" {
+		log.Printf("client patches: module patch name %q is not a plain identifier, not pushed", name)
+		return false
+	}
+	src := strings.ReplaceAll(source, "\r\n", "\n")
+	if !strings.HasPrefix(src, "\n") {
+		src = "\n" + src
+	}
+	if !strings.Contains(src, "\ndef _gm_"+name+"():\n") {
+		log.Printf("client patches: module patch %s has no _gm_%s() function, not pushed", name, name)
+		return false
+	}
+	for _, list := range [][]clientPatch{clientPatches, moduleClientPatches} {
+		for _, p := range list {
+			if p.name == name {
+				log.Printf("client patches: module patch %s duplicates an existing patch, not pushed", name)
+				return false
+			}
+		}
+	}
+	moduleClientPatches = append(moduleClientPatches, clientPatch{name: name, source: src})
+	return true
+}
+
 // clientPatchArgs is OnRemoteExecute's argument tuple for one patch: the runner, the patch source
 // and the call. One notification per patch, so a syntax error in one cannot stop the others.
 func clientPatchArgs(p clientPatch) marshal.PyTuple {
@@ -90,13 +124,15 @@ func clientPatchEnabled(name string) bool {
 // pushClientPatches sends every enabled patch. It runs before the character list answer, like
 // the portrait fix, so the patches are in place before the client enters the game.
 func pushClientPatches(c *evenet.Conn, addr string, accountID int64) {
-	for _, p := range clientPatches {
-		if !clientPatchEnabled(p.name) {
-			continue
-		}
-		if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", clientPatchArgs(p)); err != nil {
-			log.Printf("[%s] client patch %s: %v", addr, p.name, err)
-			return
+	for _, list := range [][]clientPatch{clientPatches, moduleClientPatches} {
+		for _, p := range list {
+			if !clientPatchEnabled(p.name) {
+				continue
+			}
+			if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", clientPatchArgs(p)); err != nil {
+				log.Printf("[%s] client patch %s: %v", addr, p.name, err)
+				return
+			}
 		}
 	}
 }

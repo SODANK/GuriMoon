@@ -47,3 +47,31 @@ func TestClientPatchArgs(t *testing.T) {
 		t.Errorf("code does not end in the call: %q", code[len(code)-60:])
 	}
 }
+
+func TestRegisterModuleClientPatch(t *testing.T) {
+	saved := moduleClientPatches
+	defer func() { moduleClientPatches = saved }()
+	moduleClientPatches = nil
+
+	if !RegisterModuleClientPatch("demo", "def _gm_demo():\r\n    return 1\r\n") {
+		t.Fatal("well-formed patch refused")
+	}
+	if len(moduleClientPatches) != 1 || strings.Contains(moduleClientPatches[0].source, "\r") {
+		t.Fatalf("patch not stored LF-only: %+v", moduleClientPatches)
+	}
+	if RegisterModuleClientPatch("demo", "def _gm_demo():\n    return 1\n") {
+		t.Error("duplicate module patch accepted")
+	}
+	if len(clientPatches) > 0 && RegisterModuleClientPatch(clientPatches[0].name, "def _gm_"+clientPatches[0].name+"():\n    return 1\n") {
+		t.Error("module patch shadowing an embedded patch accepted")
+	}
+	if RegisterModuleClientPatch("other", "def _gm_demo():\n    return 1\n") {
+		t.Error("patch without its own _gm_ function accepted")
+	}
+	if RegisterModuleClientPatch("bad name", "def _gm_bad name():\n    return 1\n") {
+		t.Error("non-identifier name accepted")
+	}
+	if len(moduleClientPatches) != 1 {
+		t.Errorf("have %d module patches, want 1", len(moduleClientPatches))
+	}
+}
