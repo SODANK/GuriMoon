@@ -10,7 +10,7 @@ Discord Server - https://discord.gg/nzYsvvazZ
 
 GuriMoon is a server emulator compatible with EVE Online's 2005 Red Moon Rising 3913 ‘Blood' client. The dawn of the titan shipline, and the last build featuring some of CCP/FC's more interesting design choices for EVE. All encapsulated in EVE Online's original graphics engine before its first major graphics overhaul with Trinity (2008). This is NOT the client, and it is not in the repo.
 
-Originally a part of the EveClassic project started by PixelCatBurglar, which was a broader initiative to create connectable emulators for multiple builds of EVE. (Yes, there's more.) GuriMoon is specifically focused on full restoration of EVE's 1931a version of Red Moon Rising. While also providing tools to give you the ability to modify and create your own experience to your preferences.
+Originally a part of the EveClassic project started by PixelCatBurglar, which was a broader initiative to create connectable emulators for multiple builds of EVE. (Yes, there's more.) GuriMoon is specifically focused on full restoration of EVE's 3913 version of Red Moon Rising. While also providing tools to give you the ability to modify and create your own experience to your preferences.
 
 Of course, EVEClassic and GuriMoon owe their existence to the original EVEmu project and community. The original developers of EVE Online server emulation tech as far back as 2005. The community initially tried to get Red Moon Rising emulated, but moved on to work on, and succeeded in emulating Crucible (2013). GuriMoon/EVEClassic is a .go rewrite of their original work.
 
@@ -121,6 +121,7 @@ To access ESP, type http://localhost:26080 into your browser while server is liv
 * GuriMoon supports customization though a module system that allows you to add onto the base server experience with modifications. This freedom is not here in some naive hope of a mod scene forming, but rather necessity to allow the user to opt-in-or-out of features that didn't need to be with the main repo. Most notably, the flagship module Rolebots, which is a service that allows you to populate your game world with playerbots that have persistent progression and much more. Along with several other additional modules that expand upon the Galnet browser feature. Consider these the ‘Official' modules of GuriMoon and their links. You can read more about them on their respective pages. If its not listed here, it is not a module directly endorsed by the GuriMoon project. Everything else is third party made customizations
 
 - Rolebots - https://github.com/SODANK/GM-Rolebots
+- Paintshop - https://github.com/SODANK/GM-Paintshop
 
 ## Contributing
 
