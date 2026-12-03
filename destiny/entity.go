@@ -556,6 +556,13 @@ func (e *Entity) QueueTerminalRemove(ballID uint32) {
 		e.ForgetBalls(ballID)
 		return
 	}
+	e.queueBoomRemove(ballID)
+}
+
+// queueBoomRemove queues TerminalExplosion then RemoveBalls for ballID, in that
+// order on one packet. It purges nothing else queued for the ball, so a caller
+// may queue a park ahead of it (QueueTerminalRemoveStop).
+func (e *Entity) queueBoomRemove(ballID uint32) {
 	idKey := strconv.FormatUint(uint64(ballID), 10)
 	id := marshal.PyInt{Value: uint64(ballID)}
 	rmKey := "rm:" + idKey
@@ -579,6 +586,57 @@ func (e *Entity) QueueTerminalRemove(ballID uint32) {
 		return BuildSimpleAction("TerminalExplosion", id)
 	})
 	e.QueueRemoveBall(rmKey, ballID)
+}
+
+// QueueTerminalRemoveStop is QueueTerminalRemove for an NPC death, carrying what
+// SendTerminalRemoveStop sends on one stamp: leading (the witness's own Stop when
+// its nav target is the dying ball), then a Stop and a ball-state rewrite parking
+// the ball at deathPos, then TerminalExplosion and RemoveBalls. Queued, all ride
+// one packet in that order. Used when the witness is over the stamp ceiling.
+func (e *Entity) QueueTerminalRemoveStop(ballID uint32, deathPos Vec3, ball BallDesc, leading ...marshal.PyRep) {
+	if e.Conn == nil {
+		return
+	}
+	if e.DropPendingAdd(ballID) {
+		e.ForgetBalls(ballID)
+		return
+	}
+	idKey := strconv.FormatUint(uint64(ballID), 10)
+	for i, a := range leading {
+		a := a
+		e.QueueActionFunc("deathlead:"+idKey+":"+strconv.Itoa(i), ballID, func(uint32) marshal.PyRep {
+			if !e.KnowsBall(ballID) {
+				return nil
+			}
+			return a
+		})
+	}
+	// A rigid ball never moved, so there is nothing to park (SendTerminalRemoveStop).
+	if ball.Mode != ModeRigid {
+		ball.EntityID = ballID
+		ball.Pos = deathPos
+		ball.Vel = Vec3{}
+		ball.Mode = ModeStop
+		ball.SpeedFraction = 0
+		ball.FollowID = 0
+		ball.FollowRange = 0
+		id := marshal.PyInt{Value: uint64(ballID)}
+		e.QueueActionFunc("deathstop:"+idKey, ballID, func(uint32) marshal.PyRep {
+			if !e.KnowsBall(ballID) {
+				return nil
+			}
+			return BuildSimpleAction("Stop", id)
+		})
+		e.QueueActionFunc("deathpark:"+idKey, ballID, func(stamp uint32) marshal.PyRep {
+			if !e.KnowsBall(ballID) {
+				return nil
+			}
+			return BuildBallStateAction(stamp, []BallDesc{ball})
+		})
+	}
+	// Not QueueTerminalRemove: its pending-add check purges every entry for the
+	// ball, the park just queued included. That check already ran above.
+	e.queueBoomRemove(ballID)
 }
 
 // QueueEgoGoto queues the pilot's own GotoDirection echo, with its speed
@@ -2736,8 +2794,11 @@ func stampCaller() string {
 			break
 		}
 		// runtime. frames are the floor of the stack, not a caller: a flush driven by
-		// this package's own tickLoop has no frame outside destiny at all.
+		// this package's own tickLoop has no frame outside destiny at all. Nor is
+		// safego, which only wraps the goroutine (tickLoop runs under safego.Forever);
+		// counted, every tick flush was reported as safego.runOnce.
 		if !strings.Contains(f.Function, "gurimoon/destiny.") &&
+			!strings.Contains(f.Function, "gurimoon/safego.") &&
 			!strings.HasPrefix(f.Function, "runtime.") {
 			// Trim to the last path segment: the package-qualified name plus file and
 			// line is what a reader greps for.

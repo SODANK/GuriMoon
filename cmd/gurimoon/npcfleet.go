@@ -75,7 +75,7 @@ func deliverNPCFleet(ss *destiny.SolarSystem, ids []uint32) {
 	for _, id := range ids {
 		if e := ss.GetEntity(id); e != nil {
 			for _, p := range ss.GetBubbleConnectedPlayersExcept(id) {
-				ensureBallsKnown(p, e)
+				ensureBallsKnownQueued(p, e)
 			}
 		}
 	}

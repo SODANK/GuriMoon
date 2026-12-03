@@ -223,7 +223,7 @@ func spawnCustomsOfficer(ctx context.Context, ss *destiny.SolarSystem, sqldb *sq
 
 	// Deliver to any players already on grid.
 	for _, p := range ss.GetBubbleConnectedPlayersExcept(entity.ID) {
-		ensureBallsKnown(p, entity)
+		ensureBallsKnownQueued(p, entity)
 	}
 
 	return entity

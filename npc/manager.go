@@ -517,6 +517,9 @@ func (m *NPCManager) SetWarpIn(entityID uint32, dest destiny.Vec3) {
 	rec.WarpingIn = true
 	rec.WarpDest = dest
 	rec.WarpStartTime = time.Now()
+	// A re-aim mid-warp sends a fresh WarpTo on the next tick; left set, the client
+	// would fly the old warp and the landing would snap the ball to the new point.
+	rec.WarpInitiated = false
 	// Compute warp duration from entity's destiny manager.
 	dm := rec.Entity.Manager
 	if dm != nil {
@@ -527,6 +530,21 @@ func (m *NPCManager) SetWarpIn(entityID uint32, dest destiny.Vec3) {
 	}
 	rec.mu.Unlock()
 	log.Printf("[npc] entityID=%d set to warp-in (duration=%.1fs)", entityID, rec.WarpDuration.Seconds())
+}
+
+// WarpState reports whether the NPC is warping in and where it will land. A
+// pursuer that measures a squad against its target counts a member by its
+// landing point while it is in warp, not by the ball's mid-warp position.
+func (m *NPCManager) WarpState(entityID uint32) (warping bool, dest destiny.Vec3) {
+	m.mu.RLock()
+	rec, ok := m.npcs[entityID]
+	m.mu.RUnlock()
+	if !ok {
+		return false, destiny.Vec3{}
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.WarpingIn, rec.WarpDest
 }
 
 // SetAggrRange overrides the aggression range on an existing NPC.
@@ -1523,7 +1541,9 @@ func (m *NPCManager) tickNPC(rec *NPCRecord, delta time.Duration, doMovement, do
 				rec.Targets = rec.Targets[len(rec.Targets)-3:]
 			}
 			rec.LockingTarget = 0
-			log.Printf("[npc] entityID=%d locked targetID=%d", entity.ID, lockedID)
+			if CombatDebug {
+				log.Printf("[npc] entityID=%d locked targetID=%d", entity.ID, lockedID)
+			}
 
 			// Aggro from one rat pulls the whole spawn group. Belt spawners have
 			// SpawnerID 0 but carry a CelestialID, which scopes the pull to the belt.
@@ -1594,7 +1614,9 @@ drainLoop:
 				}
 				rec.LockingTarget = cmd.TargetID
 				rec.LockEndTime = now.Add(time.Duration(lockSecs * float64(time.Second)))
-				log.Printf("[npc] entityID=%d locking targetID=%d (%.1fs)", entity.ID, cmd.TargetID, lockSecs)
+				if CombatDebug {
+					log.Printf("[npc] entityID=%d locking targetID=%d (%.1fs)", entity.ID, cmd.TargetID, lockSecs)
+				}
 			}
 			break drainLoop // stop after a lock; fire would fail until it completes
 		case CmdUnlockTarget:

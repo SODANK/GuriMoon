@@ -506,17 +506,34 @@ func policeWatchOne(charID int64, r *policeResponse, sqldb *sql.DB) {
 
 	// The pin: re-seeded every pass, because a warp-in landing resets an NPC's
 	// threat table and a new hull is a new entity.
+	//
+	// Each member counts at its effective position: its landing point while it is
+	// still in warp, else its ball. Averaging mid-warp balls put the centre far
+	// from the pilot for the whole of a slow hull's warp (56-92 s), so the squad
+	// was re-warped every rewarp delay, landed ships included, and slow hulls
+	// never landed; each cycle minted a WarpTo and a WarpEnd per witness.
+	tpos := target.Pos()
+	effective := make(map[uint32]destiny.Vec3, len(alive))
 	var centre destiny.Vec3
 	for _, id := range alive {
 		globalNPCMgr.SeedThreat(id, target.ID, policeThreatSeed)
-		if e := ss.GetEntity(id); e != nil {
-			centre = centre.Add(e.Pos())
+		pos := destiny.Vec3{}
+		if warping, dest := globalNPCMgr.WarpState(id); warping {
+			pos = dest
+		} else if e := ss.GetEntity(id); e != nil {
+			pos = e.Pos()
+		} else {
+			continue
 		}
+		effective[id] = pos
+		centre = centre.Add(pos)
 	}
-	centre = centre.Scale(1 / float64(len(alive)))
+	if len(effective) == 0 {
+		return
+	}
+	centre = centre.Scale(1 / float64(len(effective)))
 
 	// Pursuit: a pilot who left the grid is followed after the rewarp delay.
-	tpos := target.Pos()
 	r.mu.Lock()
 	r.goneSince = time.Time{}
 	far := tpos.Sub(centre).LenSq() > policeRewarpRange*policeRewarpRange
@@ -532,10 +549,20 @@ func policeWatchOne(charID int64, r *policeResponse, sqldb *sql.DB) {
 	}
 	r.mu.Unlock()
 	if rewarp {
+		// Only members that are (or will land) off the pilot's grid: a ship already
+		// en route to the pilot, or already beside them, keeps its warp or its place.
+		sent := 0
 		for _, id := range alive {
+			pos, ok := effective[id]
+			if !ok || tpos.Sub(pos).LenSq() <= policeRewarpRange*policeRewarpRange {
+				continue
+			}
 			globalNPCMgr.SetWarpIn(id, landingNear(tpos))
+			sent++
 		}
-		log.Printf("[police] squad on charID=%d warping after them in system %d", charID, ss.ID)
+		if sent > 0 {
+			log.Printf("[police] squad on charID=%d warping after them in system %d (%d/%d ships)", charID, ss.ID, sent, len(alive))
+		}
 	}
 }
 

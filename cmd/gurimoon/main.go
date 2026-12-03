@@ -1675,35 +1675,46 @@ func main() {
 					marshal.PyTuple{Items: []marshal.PyRep{npcID}},
 				}}
 			case npc.ActionWarp:
-				// Warp-in: use dedicated warp notification instead of action list.
+				// Warp-in: queued, not minted per witness. A squad warping together then rides one
+				// stamp per witness; sent direct, each ship minted its own, the lead ran ahead and the
+				// client fast-forwarded the grid. A warp lasts 13 s or more, so the at-most-one-second
+				// queue delay is invisible. Keyed on the movement path's ssf:/move: keys so a later
+				// movement or landing replaces a warp still in the queue rather than replaying it.
 				// WarpDest is the NPC's landing point, so exitRange is 0.
-				players := ss.GetBubbleConnectedPlayersExcept(npcEntity.ID)
-				for _, p := range players {
-					if !ensureBallsKnown(p, npcEntity) {
+				npcKey := strconv.FormatUint(uint64(npcEntity.ID), 10)
+				warpActs := destiny.BuildWarpToActions(npcEntity.ID,
+					action.WarpDest.X, action.WarpDest.Y, action.WarpDest.Z,
+					0, destiny.WarpSpeedAUperSec)
+				warpKeys := [...]string{"ssf:", "move:", "warpfx:"}
+				for _, p := range ss.GetBubbleConnectedPlayersExcept(npcEntity.ID) {
+					if !ensureBallsKnownQueued(p, npcEntity) {
 						continue
 					}
-					p.SendStamped(func(stamp uint32) error {
-						return destiny.SendWarpTo(p.Conn, globalNodeID, p.AccountID,
-							stamp, npcEntity.ID,
-							action.WarpDest.X, action.WarpDest.Y, action.WarpDest.Z,
-							0, destiny.WarpSpeedAUperSec)
-					})
+					for i, a := range warpActs {
+						p.QueueAction(warpKeys[i]+npcKey, npcEntity.ID, a)
+					}
 				}
-				return // warp uses its own packet path, skip normal action list
+				return // warp uses its own actions, skip normal action list
 			case npc.ActionWarpEnd:
-				// Warp complete: stop warp FX, stop the ball, snap position, as the player SendWarpEnd does.
-				players := ss.GetBubbleConnectedPlayersExcept(npcEntity.ID)
-				for _, p := range players {
-					if !ensureBallsKnown(p, npcEntity) {
+				// Warp complete: snap the ball to its landing point, as the player SendWarpEnd does.
+				// Queued under the movement path's pos: key for the same reason as the warp-in.
+				npcKey := strconv.FormatUint(uint64(npcEntity.ID), 10)
+				landAction := marshal.PyTuple{Items: []marshal.PyRep{
+					marshal.PyString{Value: "SetBallPosition"},
+					marshal.PyTuple{Items: []marshal.PyRep{
+						marshal.PyInt{Value: uint64(npcEntity.ID)},
+						marshal.PyReal{Value: action.WarpDest.X},
+						marshal.PyReal{Value: action.WarpDest.Y},
+						marshal.PyReal{Value: action.WarpDest.Z},
+					}},
+				}}
+				for _, p := range ss.GetBubbleConnectedPlayersExcept(npcEntity.ID) {
+					if !ensureBallsKnownQueued(p, npcEntity) {
 						continue
 					}
-					p.SendStamped(func(stamp uint32) error {
-						return destiny.SendWarpEnd(p.Conn, globalNodeID, p.AccountID,
-							stamp, npcEntity.ID,
-							action.WarpDest.X, action.WarpDest.Y, action.WarpDest.Z)
-					})
+					p.QueueAction("pos:"+npcKey, npcEntity.ID, landAction)
 				}
-				return // warp-end uses its own packet path
+				return // warp-end uses its own action
 			}
 
 			// Resolve the follow/orbit target so the known-ball gate can deliver it with the NPC.
@@ -1736,7 +1747,7 @@ func main() {
 			npcKey := strconv.FormatUint(uint64(npcEntity.ID), 10)
 			players := ss.GetBubbleConnectedPlayersExcept(npcEntity.ID)
 			for _, p := range players {
-				if !ensureBallsKnown(p, npcEntity, moveTarget) {
+				if !ensureBallsKnownQueued(p, npcEntity, moveTarget) {
 					continue
 				}
 				// An idle leash waypoint is skipped for a witness a stamp or more ahead of the wall; the patrol
@@ -1774,8 +1785,10 @@ func main() {
 				chargeTypeID = npcChargeTypeID(npcEntity.NPCTurretTypeID)
 			}
 			players := ss.GetBubbleConnectedPlayersExcept(npcEntity.ID)
-			log.Printf("[npc-fx] entityID=%d turretTypeID=%d modules=%d fxGUID=%s modID=%d modTypeID=%d chargeType=%d players=%d applied=%.1f",
-				npcEntity.ID, npcEntity.NPCTurretTypeID, len(npcEntity.Slim.Modules), fxGUID, modID, modTypeID, chargeTypeID, len(players), applied)
+			if combatDebug {
+				log.Printf("[npc-fx] entityID=%d turretTypeID=%d modules=%d fxGUID=%s modID=%d modTypeID=%d chargeType=%d players=%d applied=%.1f",
+					npcEntity.ID, npcEntity.NPCTurretTypeID, len(npcEntity.Slim.Modules), fxGUID, modID, modTypeID, chargeTypeID, len(players), applied)
+			}
 
 			// The weapon cycle time is the FX duration; 4 s when unknown.
 			durationMs := cycleTimeMs
@@ -1824,7 +1837,7 @@ func main() {
 			// Deliver the NPC ball on its first hit. ensureBallsKnown skips known balls;
 			// re-sending one overwrites the client's live nav state.
 			if targetEntity.IsPlayer && targetEntity.Conn != nil {
-				ensureBallsKnown(targetEntity, npcEntity)
+				ensureBallsKnownQueued(targetEntity, npcEntity)
 			}
 
 			// SetState builds the red box from the aggressor list.
@@ -1840,9 +1853,11 @@ func main() {
 			if msgWeaponType == 0 {
 				msgWeaponType = npcEntity.Slim.TypeID
 			}
+			// Nor while the NPC's ball is still on its way in the queue: the message names it.
 			if targetEntity.IsPlayer && targetEntity.Conn != nil &&
 				targetEntity.BubbleID >= 0 && targetEntity.BubbleID == npcEntity.BubbleID &&
-				!targetEntity.IsInWarp() && !targetEntity.IsUntargetable() {
+				!targetEntity.IsInWarp() && !targetEntity.IsUntargetable() &&
+				!targetEntity.HasPendingAdd(npcEntity.ID) {
 				sendCombatMessage(targetEntity.Conn, int64(targetEntity.AccountID), attackMsgTaken[dmgID], marshal.PyDict{Items: []marshal.DictEntry{
 					{Key: marshal.PyString{Value: "source"}, Value: marshal.PyInt{Value: uint64(npcEntity.ID)}},
 					{Key: marshal.PyString{Value: "weapon"}, Value: marshal.PyInt{Value: uint64(msgWeaponType)}},
@@ -1861,12 +1876,10 @@ func main() {
 					if p.IsInWarp() || p.IsUntargetable() {
 						continue
 					}
-					if !ensureBallsKnown(p, npcEntity, targetEntity) {
+					if !ensureBallsKnownQueued(p, npcEntity, targetEntity) {
 						continue
 					}
-					p.SendFXStamped(func(stamp uint32) error {
-						return destiny.SendActionList(p.Conn, globalNodeID, p.AccountID, stamp, fxAction)
-					})
+					sendNPCFX(p, npcEntity.ID, targetEntity.ID, fxAction)
 				}
 				return
 			}
@@ -1881,15 +1894,13 @@ func main() {
 				if p.IsInWarp() || p.IsUntargetable() {
 					continue
 				}
-				if !ensureBallsKnown(p, npcEntity, targetEntity) {
+				if !ensureBallsKnownQueued(p, npcEntity, targetEntity) {
 					continue
 				}
 				// The FX is sent directly to keep its order against stopNPCFireFX. Damage state is
 				// queued (absolute, last wins per ball), so a volley costs one action per witness per tick.
 				if fxAction != nil {
-					p.SendFXStamped(func(stamp uint32) error {
-						return destiny.SendActionList(p.Conn, globalNodeID, p.AccountID, stamp, fxAction)
-					})
+					sendNPCFX(p, npcEntity.ID, targetEntity.ID, fxAction)
 				}
 				p.QueueFXAction("dmg:"+strconv.FormatUint(uint64(targetEntity.ID), 10), targetEntity.ID, dmgAction)
 			}
@@ -1914,14 +1925,17 @@ func main() {
 			}
 			if !targetEntity.IsPlayer || targetEntity.Conn == nil {
 				// event tells the two directions of this message apart in the log.
-				log.Printf("[npc] lock broadcast skipped: event=%s targetID=%d isPlayer=%v connNil=%v",
-					event,
-					targetEntity.ID, targetEntity.IsPlayer, targetEntity.Conn == nil)
+				if combatDebug {
+					log.Printf("[npc] lock broadcast skipped: event=%s targetID=%d isPlayer=%v connNil=%v",
+						event,
+						targetEntity.ID, targetEntity.IsPlayer, targetEntity.Conn == nil)
+				}
 				return
 			}
 			// "otheradd" shows the player's targeting UI that an NPC has them locked;
 			// "otherlost" clears it.
 			npcEvent := "otheradd"
+			seq := npcLockSeqBump(targetEntity.ID, npcEntity.ID, event == "lost")
 			if event == "lost" {
 				npcEvent = "otherlost"
 				// Stop the fire FX so the client clears the red box; the aggressor entry only
@@ -1930,11 +1944,9 @@ func main() {
 				targetEntity.ClearAggressor(npcEntity.ID)
 			} else {
 				// A yellow box on a ball the client does not hold is an orphaned overview entry,
-				// so deliver the NPC first.
-				ensureBallsKnown(targetEntity, npcEntity)
-				targetEntity.NoteTargetedBy(npcEntity.ID)
+				// so deliver the NPC first (queued: see ensureBallsKnownQueued).
+				ensureBallsKnownQueued(targetEntity, npcEntity)
 			}
-			log.Printf("[npc] lock broadcast: npcID=%d → playerID=%d event=%s", npcEntity.ID, targetEntity.ID, npcEvent)
 			onTargetEvent := marshal.PyTuple{Items: []marshal.PyRep{
 				marshal.PyString{Value: "OnTarget"},
 				marshal.PyString{Value: npcEvent},
@@ -1944,9 +1956,36 @@ func main() {
 			multiArgs := marshal.PyTuple{Items: []marshal.PyRep{
 				marshal.PyList{Items: []marshal.PyRep{onTargetEvent}},
 			}}
-			if err := server.SendNotification(targetEntity.Conn, int64(targetEntity.AccountID), "OnMultiEvent", "clientID", multiArgs); err != nil {
-				log.Printf("[npc] lock broadcast OnTarget to player %d: %v", targetEntity.ID, err)
+			send := func() {
+				if npcEvent == "otheradd" {
+					targetEntity.NoteTargetedBy(npcEntity.ID)
+				}
+				if combatDebug {
+					log.Printf("[npc] lock broadcast: npcID=%d → playerID=%d event=%s", npcEntity.ID, targetEntity.ID, npcEvent)
+				}
+				if err := server.SendNotification(targetEntity.Conn, int64(targetEntity.AccountID), "OnMultiEvent", "clientID", multiArgs); err != nil {
+					log.Printf("[npc] lock broadcast OnTarget to player %d: %v", targetEntity.ID, err)
+				}
 			}
+			if npcEvent == "otheradd" && targetEntity.HasPendingAdd(npcEntity.ID) {
+				// The NPC's ball is still queued: hold the yellow box until it has left, so the
+				// overview entry has its ball. A later lock event for the pair cancels this one.
+				go func() {
+					defer safego.Recover("npc lock deferral")
+					deadline := time.Now().Add(5 * time.Second)
+					for targetEntity.HasPendingAdd(npcEntity.ID) && time.Now().Before(deadline) {
+						time.Sleep(100 * time.Millisecond)
+					}
+					if !npcLockSeqIs(targetEntity.ID, npcEntity.ID, seq) ||
+						npcEntity.IsDestroyed() || targetEntity.IsDestroyed() || targetEntity.Conn == nil ||
+						!targetEntity.KnowsBall(npcEntity.ID) {
+						return
+					}
+					send()
+				}()
+				return
+			}
+			send()
 		},
 		// Death callback: the NPC was destroyed by killerEntityID, bounty is its prize.
 		func(npcEntity *destiny.Entity, ss *destiny.SolarSystem, killerEntityID uint32, bounty float64) {
@@ -2268,10 +2307,7 @@ func main() {
 				if p.Manager != nil && p.Manager.NavTargetID() == entityID {
 					leading = append(leading, destiny.BuildSimpleAction("Stop", marshal.PyInt{Value: uint64(p.ID)}))
 				}
-				p.SendStampedUrgent(func(stamp uint32) error {
-					return destiny.SendTerminalRemoveStop(p.Conn, globalNodeID, p.AccountID, stamp, entityID, npcDeathPos, npcEntity.BallDesc(), leading...)
-				})
-				p.ForgetBalls(entityID)
+				sendDeathRemoveStop(p, entityID, npcDeathPos, npcEntity.BallDesc(), leading...)
 			}
 
 			// RemoveEntity already dropped every pilot's lock on it (targetpurge.go).
@@ -2513,8 +2549,15 @@ func main() {
 					}
 
 					// Damage state to the players who saw the launch.
+					// Queued like the turret path: absolute and last-wins per ball, so a salvo costs one
+					// action per witness per tick instead of one packet per missile.
 					dmgState := tgt.DamageStateFrac()
 					dmgState.Timestamp = server.Win32TimeNow()
+					dmgAction := destiny.BuildSimpleAction("OnDamageStateChange",
+						marshal.PyInt{Value: uint64(targetID)},
+						destiny.EncodeDamageState(dmgState),
+					)
+					dmgKey := "dmg:" + strconv.FormatUint(uint64(targetID), 10)
 					for _, p := range launchPlayers {
 						if p.Conn == nil || !p.KnowsBall(targetID) {
 							continue
@@ -2522,9 +2565,7 @@ func main() {
 						if p.IsInWarp() || p.IsUntargetable() {
 							continue
 						}
-						p.SendFXStamped(func(stamp uint32) error {
-							return destiny.SendDamageStateChange(p.Conn, globalNodeID, p.AccountID, stamp, targetID, dmgState)
-						})
+						p.QueueFXAction(dmgKey, targetID, dmgAction)
 					}
 					sendPlayerHPUpdate(tgt)
 
@@ -2558,7 +2599,7 @@ func main() {
 		func(npcEntity *destiny.Entity, ss *destiny.SolarSystem) {
 			players := ss.GetBubbleConnectedPlayersExcept(npcEntity.ID)
 			for _, p := range players {
-				ensureBallsKnown(p, npcEntity)
+				ensureBallsKnownQueued(p, npcEntity)
 			}
 		},
 		// Stop fire: the NPC ceased firing (idle or out of range); clear the FX and red box.
@@ -16370,6 +16411,21 @@ func sortBallsByDependency(balls []destiny.BallDesc, slims []destiny.SlimItem) (
 // naming them is sent, delivering unknown ones in a catch-up AddBalls. Returns false when p has no
 // ballpark yet; the caller skips the broadcast (the entities arrive in p's SetState).
 func ensureBallsKnown(p *destiny.Entity, ents ...*destiny.Entity) bool {
+	return ensureBallsKnownMode(p, false, ents...)
+}
+
+// ensureBallsKnownQueued is ensureBallsKnown that never mints a stamp of its own: the catch-up is
+// queued and the queue is flushed at once if the pilot's stream has headroom (lead < 0), so it goes
+// out together with every other pending grid update on one stamp, else on the next grid step
+// (within a second). For NPC arrivals, locks and fire: sent direct, each police or rat landing
+// minted while the lead was 0, pushed it to +1 and held the whole grid's queued movement for 2-3 s,
+// which the pilot saw as the grid skipping. Callers that then send something direct naming the
+// ball must check HasPendingAdd first (sendNPCFX does).
+func ensureBallsKnownQueued(p *destiny.Entity, ents ...*destiny.Entity) bool {
+	return ensureBallsKnownMode(p, true, ents...)
+}
+
+func ensureBallsKnownMode(p *destiny.Entity, queued bool, ents ...*destiny.Entity) bool {
 	if p == nil || p.Conn == nil || !p.HasBallparkState() {
 		return false
 	}
@@ -16423,13 +16479,38 @@ func ensureBallsKnown(p *destiny.Entity, ents ...*destiny.Entity) bool {
 	// same packet under the same stamp (one client sim-second per catch-up, not two). Weapon fire keeps
 	// cycling and the red box appears for a pilot warping into a fight; the client keeps action order.
 	var fxActions, jamEvents []marshal.PyRep
+	var fxOwners []uint32 // fxOwners[i] is the ball fxActions[i] replays an effect of
 	for _, id := range claimed {
 		effects := byID[id].GetActiveEffects()
 		for _, ae := range effects {
 			fxActions = append(fxActions, destiny.BuildEffectAction(ae))
+			fxOwners = append(fxOwners, id)
 		}
 		// EWAR effects aimed at this pilot also yield the jam events for their bars.
 		jamEvents = append(jamEvents, destiny.JamEventsForEffects(effects)...)
+	}
+
+	// Over the stamp ceiling the catch-up is queued, not minted: N NPCs locking or shooting a
+	// pilot in one second each minted their own AddBalls, the lead jumped by N and the client
+	// fast-forwarded the grid. Queued, every catch-up for this pilot merges into one AddBalls on
+	// the next flush, and the replayed effects follow it in queue order (non-fx entries, so they
+	// ride the same combined flush). The claim stands: KnowsBall is true while the add is queued,
+	// and callers' fx for these balls wait behind it (HasPendingAdd, FlushQueuedActions).
+	// Jam events cannot ride the queue, so a catch-up carrying them still goes direct.
+	if (queued || !p.UnderStampCeiling()) && len(jamEvents) == 0 {
+		for i := range balls {
+			p.QueueAddBalls("catchup", balls[i], slims[i], dmg[balls[i].EntityID])
+		}
+		for i, fx := range fxActions {
+			p.QueueAction("catchupfx:"+strconv.FormatUint(uint64(fxOwners[i]), 10)+":"+strconv.Itoa(i), fxOwners[i], fx)
+		}
+		// Not forced: this sends only when the lead is negative, i.e. when the add would have
+		// minted anyway, and then the waiting grid updates share its stamp.
+		sent := p.FlushQueuedActions(globalNodeID, false)
+		if combatDebug {
+			log.Printf("[known] catch-up AddBalls QUEUED to entity=%d balls=%v effects=%d (lead %+d, flushed=%v)", p.ID, claimed, len(fxActions), p.StampLead(), sent)
+		}
+		return true
 	}
 
 	if err := p.SendStamped(func(stamp uint32) error {
@@ -16445,7 +16526,9 @@ func ensureBallsKnown(p *destiny.Entity, ents ...*destiny.Entity) bool {
 		log.Printf("[%s] ensureBallsKnown AddBalls to entity=%d: %v (rolled back %d claims)", p.Addr, p.ID, err, len(claimed))
 		return false
 	}
-	log.Printf("[known] catch-up AddBalls to entity=%d balls=%v effects=%d", p.ID, claimed, len(fxActions))
+	if combatDebug {
+		log.Printf("[known] catch-up AddBalls to entity=%d balls=%v effects=%d", p.ID, claimed, len(fxActions))
+	}
 	return true
 }
 
@@ -16624,15 +16707,11 @@ func stopNPCFireFX(npcEntity *destiny.Entity, ss *destiny.SolarSystem, targetID 
 		if p.ID == targetID {
 			targetSent = true
 		}
-		p.SendFXStamped(func(stamp uint32) error {
-			return destiny.SendActionList(p.Conn, globalNodeID, p.AccountID, stamp, fxStop)
-		})
+		sendNPCFX(p, npcEntity.ID, targetID, fxStop)
 	}
 	if !targetSent {
 		if t := ss.GetEntity(targetID); t != nil && t.IsPlayer && t.Conn != nil && t.KnowsBall(npcEntity.ID) {
-			t.SendFXStamped(func(stamp uint32) error {
-				return destiny.SendActionList(t.Conn, globalNodeID, t.AccountID, stamp, fxStop)
-			})
+			sendNPCFX(t, npcEntity.ID, targetID, fxStop)
 		}
 	}
 }
@@ -16644,8 +16723,52 @@ func stopNPCFireFXFor(p, npcEntity *destiny.Entity, targetID uint32) {
 		return
 	}
 	fxStop := npcFireStopAction(npcEntity, targetID)
+	sendNPCFX(p, npcEntity.ID, targetID, fxStop)
+}
+
+// npcLockSeqs numbers the lock events for each (pilot, NPC) pair, so an otheradd held back until
+// the NPC's ball has left the queue is dropped if a later event for the pair overtook it. A pair's
+// entry is removed on its otherlost.
+var npcLockSeqs syncx.Map[uint64, *atomic.Uint64]
+
+func npcLockKey(pilotID, npcID uint32) uint64 { return uint64(pilotID)<<32 | uint64(npcID) }
+
+// npcLockSeqBump records a new lock event for the pair and returns its number. lost removes the
+// entry, which cancels any held otheradd (npcLockSeqIs then reports false).
+func npcLockSeqBump(pilotID, npcID uint32, lost bool) uint64 {
+	key := npcLockKey(pilotID, npcID)
+	if lost {
+		if c, ok := npcLockSeqs.LoadAndDelete(key); ok {
+			return c.Add(1)
+		}
+		return 0
+	}
+	c, ok := npcLockSeqs.Load(key)
+	if !ok {
+		c, _ = npcLockSeqs.LoadOrStore(key, new(atomic.Uint64))
+	}
+	return c.Add(1)
+}
+
+// npcLockSeqIs reports whether seq is still the pair's latest lock event.
+func npcLockSeqIs(pilotID, npcID uint32, seq uint64) bool {
+	c, ok := npcLockSeqs.Load(npcLockKey(pilotID, npcID))
+	return ok && c.Load() == seq
+}
+
+// sendNPCFX delivers an NPC fire-FX start or stop to one witness. Normally it goes at once on the
+// witness's current stamp. While the witness still has an AddBalls queued for the NPC or its
+// target (ensureBallsKnown over the stamp ceiling), an effect sent at once would name a ball the
+// client does not hold yet and be dropped; it is queued instead, as a stamped entry so it rides the
+// same flush right behind the add. Start and stop share one key per NPC: a stop replaces a start
+// that never left, and nothing sent direct can overtake one that is still queued.
+func sendNPCFX(p *destiny.Entity, npcID, targetID uint32, fx marshal.PyRep) {
+	if p.HasPendingAdd(npcID) || (targetID != 0 && targetID != p.ID && p.HasPendingAdd(targetID)) {
+		p.QueueAction("npcfx:"+strconv.FormatUint(uint64(npcID), 10), npcID, fx)
+		return
+	}
 	p.SendFXStamped(func(stamp uint32) error {
-		return destiny.SendActionList(p.Conn, globalNodeID, p.AccountID, stamp, fxStop)
+		return destiny.SendActionList(p.Conn, globalNodeID, p.AccountID, stamp, fx)
 	})
 }
 
@@ -19777,6 +19900,9 @@ func miningCycleLoop(ctx context.Context, c *evenet.Conn, addr string, accountID
 	log.Printf("[%s] mining start: modItemID=%d typeID=%d targetID=%d duration=%v yield=%.1fm³",
 		addr, modItemID, modTypeID, targetID, cycleDuration, miningAmountM3)
 
+	// strayDist is the ship-to-rock distance when doMiningYield stops for "out of range".
+	var strayDist float64
+
 	// doMiningYield performs one ore pull scaled by scale (1.0 for a full cycle,
 	// the elapsed fraction on early deactivation). Returns the stop reason and flag.
 	doMiningYield := func(scale float64) (reason string, stop bool) {
@@ -19794,7 +19920,8 @@ func miningCycleLoop(ctx context.Context, c *evenet.Conn, addr string, accountID
 				dx := ds.dm.Pos.X - rockPos.X
 				dy := ds.dm.Pos.Y - rockPos.Y
 				dz := ds.dm.Pos.Z - rockPos.Z
-				if math.Sqrt(dx*dx+dy*dy+dz*dz) > maxRange {
+				if d := math.Sqrt(dx*dx + dy*dy + dz*dz); d > maxRange {
+					strayDist = d
 					return "out of range", true
 				}
 			}
@@ -19983,6 +20110,21 @@ func miningCycleLoop(ctx context.Context, c *evenet.Conn, addr string, accountID
 		reason, stop := doMiningYield(1.0)
 		if stop {
 			miningStopVoice(c, accountID, sqldb, modTypeID, reason)
+			if reason == "out of range" {
+				// "%(modulename)s deactivates without transfering ore ... strayed to a distance
+				// of %(distance)d m, beyond its mining range of %(range)d m."
+				modName := "Module"
+				if sqldb != nil && modTypeID != 0 {
+					nameCtx, nameCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					modName = typeNameOrID(nameCtx, sqldb, modTypeID)
+					nameCancel()
+				}
+				pushRemoteMessage(c, accountID, "MiningDronesDeactivatedOutOfRange", map[string]marshal.PyRep{
+					"modulename": marshal.PyString{Value: modName},
+					"distance":   marshal.PyInt{Value: uint64(strayDist)},
+					"range":      marshal.PyInt{Value: uint64(maxRange)},
+				})
+			}
 			stopCycle(reason)
 			return
 		}
@@ -22149,19 +22291,22 @@ func handleEntityDestroyed(ds *destinyConn, target *destiny.Entity) {
 }
 
 // sendDeathRemove tells witness p that ballID died (TerminalExplosion + RemoveBalls). A kill is
-// never dropped, but it only mints at once while the stream is under the stamp ceiling: in a
-// fight several kills land inside one second, and each urgent mint past the ceiling runs the
-// witness's sim clock ahead, so the client fast-forwards the whole grid. Over the ceiling the
-// death rides the next stamped flush (normally within a second) instead.
+// never dropped and never mints a stamp of its own: in a fight several kills land inside one
+// second, and an urgent mint per wreck ran the witness's sim clock ahead (the client
+// fast-forwarded) or, even under the ceiling, held the grid's next step back for a second or two.
+// The death is queued and the queue flushed at once if the stream has headroom (lead < 0), so it
+// leaves as promptly as an urgent send whenever that would not have cost a stall, on the grid's
+// own stamp with everything else waiting; otherwise on the next grid step, within a second.
 func sendDeathRemove(p *destiny.Entity, ballID uint32) {
-	if p.UnderStampCeiling() {
-		p.SendStampedUrgent(func(stamp uint32) error {
-			return destiny.SendTerminalRemove(p.Conn, globalNodeID, p.AccountID, stamp, ballID)
-		})
-		p.ForgetBalls(ballID)
-		return
-	}
 	p.QueueTerminalRemove(ballID)
+	p.FlushQueuedActions(globalNodeID, false)
+}
+
+// sendDeathRemoveStop is sendDeathRemove for an NPC death that parks the ball at
+// deathPos first (SendTerminalRemoveStop).
+func sendDeathRemoveStop(p *destiny.Entity, ballID uint32, deathPos destiny.Vec3, ball destiny.BallDesc, leading ...marshal.PyRep) {
+	p.QueueTerminalRemoveStop(ballID, deathPos, ball, leading...)
+	p.FlushQueuedActions(globalNodeID, false) // as sendDeathRemove
 }
 
 // npcDestroyEntity removes a target an NPC killed, with the explosion. Called from

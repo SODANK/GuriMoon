@@ -482,7 +482,25 @@ func boundActivate(cc *callCtx) error {
 			dist := math.Sqrt(dx*dx + dy*dy + dz*dz)
 			if dist > maxRange {
 				log.Printf("[%s] bound.Activate: target %d out of range (%.0f > %.0f)", addr, actTargetID, dist, maxRange)
-				return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
+				// "%(targetname)s is too far away to use your %(modulename)s on, it needs to be
+				// closer than %(distance)s meters." Asteroids are not entities, so name them first.
+				nameCtx, nameCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				targetName := ""
+				if astType := ds.solarSystem.GetAsteroidTypeID(actTargetID); astType != 0 && sqldb != nil {
+					targetName = typeNameOrID(nameCtx, sqldb, astType)
+				} else {
+					_, targetName = lockTargetLabel(nameCtx, sqldb, ds, actTargetID)
+				}
+				modName := "module"
+				if sqldb != nil && actModTypeID != 0 {
+					modName = typeNameOrID(nameCtx, sqldb, actModTypeID)
+				}
+				nameCancel()
+				return clientMsgErr(c, pkt, accountID, "TargetTooFar", map[string]marshal.PyRep{
+					"targetname": marshal.PyString{Value: targetName},
+					"modulename": marshal.PyString{Value: modName},
+					"distance":   marshal.PyString{Value: fmt.Sprintf("%.0f", maxRange)},
+				})
 			}
 		}
 	}

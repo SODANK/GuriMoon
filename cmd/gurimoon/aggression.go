@@ -13,6 +13,7 @@ package main
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gurimoon/destiny"
@@ -140,7 +141,13 @@ func isGlobalCriminal(sysID, charID int64) bool {
 	if charID <= 0 {
 		return false
 	}
-	return globalCriminalsInSystem(sysID)[charID]
+	// Direct lookup: the map globalCriminalsInSystem builds walks the whole
+	// table, and this runs on every shot's crime check.
+	t, ok := aggroTables.Load(sysID)
+	if !ok {
+		return false
+	}
+	return t.globalCriminalSince(charID, time.Now().Unix()) != 0
 }
 
 // globalCriminalSince returns the timestamp of an unexpired global criminal
@@ -278,10 +285,41 @@ func markGlobalCriminal(ss *destiny.SolarSystem, charID int64) {
 	broadcastAggression(ss)
 }
 
-// broadcastAggression pushes the system's full aggression table to every
+// aggroBroadcastCoalesce is how long a system's aggression broadcast waits for
+// further changes. The table goes out whole, so N pilots (rolebots included)
+// opening fire in one volley used to encode and send it N times to every pilot
+// in the system; now they share one send per window.
+const aggroBroadcastCoalesce = 250 * time.Millisecond
+
+// aggroBroadcastPending holds one flag per system: set while a coalesced
+// broadcast is scheduled.
+var aggroBroadcastPending syncx.Map[int64, *atomic.Bool]
+
+// broadcastAggression schedules the system's full-table OnAggressionChange to
+// go out within aggroBroadcastCoalesce, merging every change made meanwhile.
+// The flag is cleared before the send, so a change landing during the send
+// schedules the next one and is never lost.
+func broadcastAggression(ss *destiny.SolarSystem) {
+	if ss == nil {
+		return
+	}
+	f, ok := aggroBroadcastPending.Load(ss.ID)
+	if !ok {
+		f, _ = aggroBroadcastPending.LoadOrStore(ss.ID, new(atomic.Bool))
+	}
+	if !f.CompareAndSwap(false, true) {
+		return // already scheduled; it will read the table as it is then
+	}
+	time.AfterFunc(aggroBroadcastCoalesce, func() {
+		f.Store(false)
+		broadcastAggressionNow(ss)
+	})
+}
+
+// broadcastAggressionNow pushes the system's full aggression table to every
 // player in it via OnAggressionChange(solarsystemID, aggressors); the client
 // replaces its copy wholesale and rearms its countdown threads.
-func broadcastAggression(ss *destiny.SolarSystem) {
+func broadcastAggressionNow(ss *destiny.SolarSystem) {
 	snap := aggressionSnapshotFor(ss.ID)
 	aggrDict := marshal.PyDict{Items: destiny.EncodeCharAggressors(snap)}
 	args := marshal.PyTuple{Items: []marshal.PyRep{
@@ -318,7 +356,7 @@ func startAggressionSweep(tickMgr *tick.Manager) {
 				return true
 			}
 			if changed {
-				broadcastAggression(ss)
+				broadcastAggressionNow(ss)
 			}
 			return true
 		})
