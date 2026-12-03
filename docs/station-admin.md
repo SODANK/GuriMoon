@@ -118,10 +118,44 @@ points:
   directory that repeats the file name is dropped.
 - Types in group 10 (stargate models) and ship models are hidden behind the picker's "Station group
   only" box.
-- The hangar graphic (`staStationTypes.hangarGraphicID`) and the undock offset follow the swap
-  through the type row. The hangar graphic is NULL on the 7 stargate-model rows; `ESPSetStationType`
-  refuses them and the picker greys the tile. `GetStationItemBits` scans the column nullably, so a
-  hand-edited row cannot make a station undockable.
+- The undock offset follows the swap through the type row, and so does the hangar graphic
+  (`staStationTypes.hangarGraphicID`) unless the station has one pinned (below). The hangar graphic
+  is NULL on the 7 stargate-model rows; `ESPSetStationType` refuses them unless a hangar is pinned,
+  and the picker greys the tile. `GetStationItemBits` scans the column nullably, so a hand-edited
+  row cannot make a station undockable.
+
+### Pinned hangars
+
+The client draws the docked view from the `hangarGraphicID` that `station.GetStationItemBits`
+returns for the station it docks at (`cfg.evegraphics.Get(id).url3D`, loaded with `LoadScene`).
+Nothing on the client ties it to the model, so the **Hangar** dropdown on `/station/<id>` pins a
+hangar to one station:
+
+- `staStationHangars (stationID, hangarGraphicID)` holds the pins. `GetStationItemBits` reads
+  `COALESCE(pin, type's hangar)`. No row means the model's hangar, as in stock data. "Follow the
+  model" deletes the row; a station whose model has no hangar of its own cannot drop its pin.
+- A pin survives a model swap.
+- The dropdown offers `res:/Scene/Hangar/*` scenes, any graphic a station type already uses as its
+  hangar, and the restored scenes below. `ESPSetStationHangar` refuses anything else: the client
+  touches `scene.models[0]` after loading, so a url3D that is not a TriScene leaves the pilot on a
+  black screen.
+- Pilots see a change at their next dock; the client keeps the station data while docked.
+- Druglords (243) is registered in stock data but no station type uses it. Pinning is the only
+  way it appears.
+
+`EnsureStationHangarTables` (boot, before the cachables are primed) registers three TriScenes that
+ship in `res.stuff` with no `eveGraphics` row. It skips a scene whose url3D already has a row, and
+an ID already taken by another row:
+
+| graphicID | url3D | What it is |
+|---|---|---|
+| 39001 | `res:/Scene/Hangar/DAmarr.blue` | Hangar built from the Amarr docking bay models (trams, banners, spotlights) |
+| 39002 | `res:/Scene/Hangar/Minmatarsphere4.blue` | Minmatar scaffolding with the Gallente GHangar3 lift platform |
+| 39003 | `res:/Model/DockingBay/Gallente/gdb2/gdb2scene.blue` | Gallente city docking bay (Quafe tickers, neon signs, blimps) |
+
+Every texture, model and sound they reference is in the client's archives (with the engine's
+`.tga` → `.dds` substitution). They are marked "restored" in the dropdown. Nobody had docked into
+them when they were added.
 - The picker thumbnails from the client's Gids snapshot cache and falls back to an offscreen
   `.glb` render (`renderModelThumb`, the shared-context renderer) for graphics that cache never
   drew. A type with no converted model is marked, not hidden.

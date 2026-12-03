@@ -212,7 +212,8 @@ func ModelLabel(url3D string) (family, name string) {
 
 // ESPSetStationType swaps a station's model. It writes staStations.stationTypeID
 // and mapDenormalize.typeID in one transaction, leaves mapDenormalize.groupID
-// alone, and refuses a type with a NULL hangarGraphicID.
+// alone, and refuses a type with a NULL hangarGraphicID unless the station has a hangar
+// pinned in staStationHangars.
 // See docs/db-9-notes.md#station-type-swap.
 func ESPSetStationType(ctx context.Context, db *sql.DB, stationID, stationTypeID int64) error {
 	var hangarGraphic sql.NullInt64
@@ -226,8 +227,16 @@ func ESPSetStationType(ctx context.Context, db *sql.DB, stationID, stationTypeID
 		return fmt.Errorf("ESPSetStationType lookup: %w", err)
 	}
 	if !hangarGraphic.Valid {
-		return fmt.Errorf("station type %d has no hangar graphic (staStationTypes.hangarGraphicID "+
-			"is NULL) — a station wearing it cannot be docked into", stationTypeID)
+		// A hangar pinned to the station (staStationHangars) still gives it somewhere to dock.
+		pinned, err := ESPGetStationHangar(ctx, db, stationID)
+		if err != nil {
+			return err
+		}
+		if pinned == 0 {
+			return fmt.Errorf("station type %d has no hangar graphic (staStationTypes.hangarGraphicID "+
+				"is NULL) — pin a hangar to this station first, or a station wearing it cannot be "+
+				"docked into", stationTypeID)
+		}
 	}
 
 	tx, err := db.BeginTx(ctx, nil)

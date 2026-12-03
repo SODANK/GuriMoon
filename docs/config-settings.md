@@ -41,7 +41,7 @@ Dials exposed this way:
 | Corporations | `corp.memberLimitFormula` (a base plus four per-skill-level terms) |
 | Market | the security-tier levers as `market.<name>` (see `config.example.json`), plus `market.npcBuyFactor` and `market.impactSpill` |
 | Audio | `audio.npcChatter` (on) |
-| Client UI patches | `clientPatches.asteroidlock`, `.bountyportraits`, `.contextmenu`, `.ctrllock`, `.industry`, `.jukebox`, `.reprocessmenu` (all on). Pushed to each client at the character list (`server/character/clientpatches/`). 0 stops pushing one to clients that log in afterwards. A client that already has it keeps it until restarted |
+| Client UI patches | `clientPatches.asteroidlock`, `.bountyportraits`, `.contextmenu`, `.ctrllock`, `.industry`, `.jukebox`, `.reprocessmenu`, `.uisound` (all on). Pushed to each client at the character list (`server/character/clientpatches/`). 0 stops pushing one to clients that log in afterwards. A client that already has it keeps it until restarted |
 | Weapon reload | `weapons.reloadSeconds.projectile` (10), `.hybrid` (5), `.laser` (0), `.launcher` (10), `.capBooster` (10) |
 
 If a market override puts `secDynBuyFloor` at or under `secTradeSellCap` in any tier, both revert to their defaults.

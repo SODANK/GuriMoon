@@ -15,7 +15,7 @@ func TestClientPatchesWellFormed(t *testing.T) {
 	if len(clientPatches) != len(entries) {
 		t.Fatalf("loaded %d client patches from %d embedded files", len(clientPatches), len(entries))
 	}
-	want := []string{"asteroidlock", "bountyportraits", "contextmenu", "ctrllock", "industry", "jukebox", "reprocessmenu"}
+	want := []string{"asteroidlock", "bountyportraits", "contextmenu", "ctrllock", "industry", "jukebox", "reprocessmenu", "uisound"}
 	for i, p := range clientPatches {
 		if i >= len(want) || p.name != want[i] {
 			t.Fatalf("client patch %d is %q, want the list %v", i, p.name, want)

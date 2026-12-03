@@ -135,8 +135,37 @@ func (s *Server) handleStationView(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	hangars, err := evedb.ESPListHangarScenes(ctx, s.db)
+	if err != nil {
+		fail(err)
+		return
+	}
+	pinnedHangar, err := evedb.ESPGetStationHangar(ctx, s.db, stationID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	// The hangar a pilot docking now would see: the pin, else the model's.
+	effectiveHangar := pinnedHangar
+	if effectiveHangar == 0 {
+		effectiveHangar = current.HangarGraphicID
+	}
+	var effectiveHangarOpt, typeHangarOpt evedb.ESPHangarOption
+	for _, h := range hangars {
+		if h.GraphicID == effectiveHangar {
+			effectiveHangarOpt = h
+		}
+		if h.GraphicID == current.HangarGraphicID {
+			typeHangarOpt = h
+		}
+	}
+
 	s.render(w, "station_view.html", map[string]any{
 		"Page":         "stations",
+		"Hangars":      hangars,
+		"PinnedHangar": pinnedHangar,
+		"Hangar":       effectiveHangarOpt,
+		"TypeHangar":   typeHangarOpt,
 		"D":            detail,
 		"Services":     services,
 		"ServiceOpts":  serviceOptions,
@@ -180,6 +209,30 @@ func (s *Server) handleStationPost(w http.ResponseWriter, r *http.Request, stati
 		msg := "Station model changed. The hull, the docking bay and the undock point " +
 			"all come from the type — clients already in this system keep the old model " +
 			"until the system reloads."
+		if pinned, _ := evedb.ESPGetStationHangar(ctx, s.db, stationID); pinned != 0 {
+			msg += " The hangar stays as pinned."
+		} else {
+			msg += " The hangar follows the new model."
+		}
+		http.Redirect(w, r, back+"?msg="+url.QueryEscape(msg), http.StatusSeeOther)
+		return
+	}
+
+	if r.FormValue("action") == "hangar" {
+		graphicID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("hangarGraphicID")), 10, 64)
+		if err != nil || graphicID < 0 {
+			http.Redirect(w, r, back+"?err="+url.QueryEscape("pick a hangar"), http.StatusSeeOther)
+			return
+		}
+		if err := evedb.ESPSetStationHangar(ctx, s.db, stationID, graphicID); err != nil {
+			http.Redirect(w, r, back+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+			return
+		}
+		msg := "Hangar pinned."
+		if graphicID == 0 {
+			msg = "Hangar pin removed — the station uses its model's hangar again."
+		}
+		msg += " A pilot already docked keeps the old hangar until they undock and dock again."
 		http.Redirect(w, r, back+"?msg="+url.QueryEscape(msg), http.StatusSeeOther)
 		return
 	}

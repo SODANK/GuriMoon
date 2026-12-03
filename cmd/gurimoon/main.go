@@ -975,6 +975,13 @@ func main() {
 		log.Printf("[mines] %d launcher type(s) opened to mines", n)
 	}
 
+	// Per-station hangar pins and the restored hangar scenes' eveGraphics rows, before the
+	// cachables are primed so config.BulkData.graphics carries them. GetStationItemBits joins
+	// staStationHangars, so docking needs the table.
+	if err := evedb.EnsureStationHangarTables(context.Background(), sqldb); err != nil {
+		log.Fatalf("EnsureStationHangarTables: %v", err)
+	}
+
 	// Pre-generate the login cachables so the first LoginHints call pays no generation latency.
 	log.Printf("cache: priming login cachables from database…")
 	cacheStore.Prime(context.Background(), sqldb)

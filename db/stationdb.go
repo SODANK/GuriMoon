@@ -19,7 +19,9 @@ type StationItemBits struct {
 	StationTypeID   int64
 }
 
-// GetStationItemBits reads staStations, staStationTypes and staOperationServices.
+// GetStationItemBits reads staStations, staStationTypes, staStationHangars and
+// staOperationServices. A hangar pinned in staStationHangars wins over the type's
+// (see stationhangardb.go).
 // The reply tuple order is hangarGraphicID, ownerID, stationID, serviceMask,
 // stationTypeID.
 func GetStationItemBits(ctx context.Context, db *sql.DB, stationID int64) (*StationItemBits, error) {
@@ -35,10 +37,11 @@ func GetStationItemBits(ctx context.Context, db *sql.DB, stationID int64) (*Stat
 		  COALESCE(
 		      (SELECT c.corporationID FROM corporation c WHERE c.corporationID = staStations.corporationID),
 		      1000125) AS ownerID,
-		  staStationTypes.hangarGraphicID,
+		  COALESCE(staStationHangars.hangarGraphicID, staStationTypes.hangarGraphicID),
 		  CAST(SUM(staOperationServices.serviceID) AS UNSIGNED) AS serviceMask
 		FROM staStations
 		LEFT JOIN staStationTypes ON staStations.stationTypeID = staStationTypes.stationTypeID
+		LEFT JOIN staStationHangars ON staStationHangars.stationID = staStations.stationID
 		LEFT JOIN staOperationServices ON staStations.operationID = staOperationServices.operationID
 		WHERE staStations.stationID = ?
 		GROUP BY staStations.stationID`, stationID,

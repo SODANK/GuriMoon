@@ -32,8 +32,8 @@
 
 <div class="card">
   <h3>Station Model</h3>
-  <p class="model-hint">Swapping the model changes the station's type. Hangar graphic and undock position come with the type. Types with no hangar graphic are refused.
-     Clients already in this system keep the old model until it reloads.</p>
+  <p class="model-hint">Swapping the model changes the station's type. The undock position comes with the type, and so does the hangar unless one is pinned below.
+     Types with no hangar graphic are refused unless a hangar is pinned. Clients already in this system keep the old model until it reloads.</p>
 
   <div class="model-current">
     {{if and .HasModels .CurrentType.HasModel}}
@@ -47,7 +47,10 @@
       <tr><th>Graphic</th><td>{{.CurrentType.GraphicID}}{{if not .CurrentType.HasModel}} <span class="warn">no converted .glb</span>{{end}}</td></tr>
       <tr><th>Group</th><td>{{.CurrentType.GroupName}} <span class="dim">({{.CurrentType.GroupID}})</span></td></tr>
       <tr><th>Conquerable</th><td>{{if .CurrentType.Conquerable}}yes{{else}}no{{end}}<span class="dim"> · {{.CurrentType.OfficeSlots}} office slots on the type</span></td></tr>
-      <tr><th>Hangar graphic</th><td>{{if .CurrentType.HangarGraphicID}}{{.CurrentType.HangarGraphicID}}{{else}}<span class="warn">none — the hangar will not render</span>{{end}}
+      <tr><th>Hangar</th><td>{{if .Hangar.GraphicID}}<b>{{.Hangar.Name}}</b> <span class="dim">({{.Hangar.GraphicID}})</span>
+            {{if .PinnedHangar}}<span class="tag-pin">pinned</span>{{else}}<span class="dim">from the model</span>{{end}}
+          {{else if .PinnedHangar}}{{.PinnedHangar}} <span class="warn">pinned, but not a hangar scene any more</span>
+          {{else}}<span class="warn">none — the hangar will not render</span>{{end}}
           <span class="dim"> · docking bay {{if .CurrentType.DockingBayGraphicID}}{{.CurrentType.DockingBayGraphicID}}{{else}}unset{{end}}</span></td></tr>
       <tr><th>Undock offset</th><td>{{printf "%.0f, %.0f, %.0f" .CurrentType.DockEntryX .CurrentType.DockEntryY .CurrentType.DockEntryZ}} m
           {{if and (eq .CurrentType.DockEntryX 0.0) (eq .CurrentType.DockEntryY 0.0) (eq .CurrentType.DockEntryZ 0.0)}}
@@ -55,6 +58,20 @@
       <tr><th>Shared by</th><td>{{commas .CurrentType.InUse}} station{{if ne .CurrentType.InUse 1}}s{{end}}</td></tr>
     </table>
   </div>
+
+  <form method="POST" action="/station/{{.D.StationID}}" class="hangar-form">
+    <input type="hidden" name="action" value="hangar">
+    <label for="hangarPick">Hangar</label>
+    <select name="hangarGraphicID" id="hangarPick">
+      <option value="0"{{if not .PinnedHangar}} selected{{end}}>Follow the model{{if .TypeHangar.GraphicID}} — {{.TypeHangar.Name}} ({{.TypeHangar.GraphicID}}){{else}} — model has no hangar{{end}}</option>
+      {{$pin := .PinnedHangar}}
+      {{range .Hangars}}
+      <option value="{{.GraphicID}}"{{if eq .GraphicID $pin}} selected{{end}} title="{{.URL3D}}">{{.Name}} ({{.GraphicID}}) — {{if .TypesUsing}}default on {{.TypesUsing}} model{{if ne .TypesUsing 1}}s{{end}}{{else}}no model uses it{{end}}{{if .Pinned}} · pinned on {{.Pinned}}{{end}}{{if .Restored}} · restored, unused in stock data{{end}}</option>
+      {{end}}
+    </select>
+    <button type="submit" id="applyHangar" disabled>Set hangar</button>
+    <span class="dim">Pinned hangars stay through a model swap. Pilots see a change at their next dock.</span>
+  </form>
 
   <form method="POST" action="/station/{{.D.StationID}}" id="modelForm">
     <input type="hidden" name="action" value="model">
@@ -274,6 +291,11 @@
 .model-meta .tag-conq { border-color:var(--btn-hi); color:var(--accent-hi); }
 .model-meta .tag-off { border-color:var(--btn); color:#fbbf24; }
 .model-meta .tag-bad { border-color:#8e2d2d; color:#fca5a5; }
+.hangar-form { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
+.hangar-form label { font-size:12px; color:#9ca3af; }
+.hangar-form select { min-width:320px; max-width:100%; }
+.hangar-form button:disabled { background:var(--win-hover); border-color:var(--line); color:#6b7280; cursor:default; }
+.tag-pin { border:1px solid var(--btn-hi); color:var(--accent-hi); border-radius:3px; padding:0 4px; font-size:10px; margin-left:4px; }
 .svc-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(210px, 1fr)); gap:6px; margin-bottom:12px; }
 .svc { display:flex; align-items:center; gap:6px; border:1px solid var(--line); border-radius:4px;
        padding:6px 8px; background:var(--win-deep); cursor:pointer; font-size:12px; color:#9ca3af; }
@@ -311,6 +333,17 @@
   refresh();
 })();
 
+var PINNED_HANGAR = {{.PinnedHangar}};
+
+(function(){
+  // Re-saving the hangar already in effect is a no-op, not a save.
+  var pick = document.getElementById('hangarPick');
+  var btn = document.getElementById('applyHangar');
+  if (!pick || !btn) return;
+  var initial = pick.value;
+  pick.addEventListener('change', function(){ btn.disabled = pick.value === initial; });
+})();
+
 (function(){
   var grid = document.getElementById('modelGrid');
   if (!grid) return;
@@ -328,8 +361,8 @@
       c.classList.add('picked');
       picked.value = c.dataset.id;
       // A type with no hangar graphic has nothing to dock into — the server
-      // refuses it, so say so here rather than after a round trip.
-      var noHangar = c.dataset.hangar === '0';
+      // refuses it unless a hangar is pinned, so say so here rather than after a round trip.
+      var noHangar = c.dataset.hangar === '0' && !PINNED_HANGAR;
       label.textContent = noHangar
         ? c.dataset.label + ' — no hangar graphic, cannot be docked into'
         : c.dataset.label;
