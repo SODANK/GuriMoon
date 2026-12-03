@@ -459,6 +459,7 @@ func droneMineCycle(rec *drone.Record, asteroidID uint32, sqldb *sql.DB) bool {
 			if usedVol, err := evedb.GetCargoUsedVolume(ctx, sqldb, controllerOwnerID, controllerID); err == nil {
 				freeM3 := cargoCap - usedVol
 				if freeM3 <= 0 {
+					droneMiningVoice(master, rec.TypeName, "MiningDronesDeactivatedCargoHoldFull")
 					return false
 				}
 				if maxUnits := int64(freeM3 / oreVolume); maxUnits > 0 && yieldUnits > maxUnits {
@@ -475,12 +476,14 @@ func droneMineCycle(rec *drone.Record, asteroidID uint32, sqldb *sql.DB) bool {
 	if actual <= 0 {
 		ss.MarkAsteroidDepleted(asteroidID)
 		removeAsteroidFromClients(ss, asteroidID)
+		droneMiningVoice(master, rec.TypeName, "MiningDronesDeactivatedAsteroidEmpty")
 		return false
 	}
 	depleted := ss.GetAsteroidQty(asteroidID) <= 0
 	if depleted {
 		ss.MarkAsteroidDepleted(asteroidID)
 		defer removeAsteroidFromClients(ss, asteroidID)
+		defer droneMiningVoice(master, rec.TypeName, "MiningDronesDeactivatedAsteroidEmpty")
 	}
 
 	// Stack onto an existing cargo item or create a new one.

@@ -249,6 +249,7 @@ func dropLocksBeyondRange(victim *destiny.Entity, vds *destinyConn, maxRange flo
 
 	for _, tid := range dropped {
 		log.Printf("[ewar] damp broke lock: victim=%d target=%d beyond %.0fm", victim.ID, tid, maxRange)
+		voiceCue(victim.Conn, int64(victim.AccountID), "TargetLost", nil)
 		_ = server.SendNotification(victim.Conn, int64(victim.AccountID), "OnTarget", "charid",
 			marshal.PyTuple{Items: []marshal.PyRep{
 				marshal.PyString{Value: "lost"},

@@ -246,12 +246,32 @@ func performJumpTo(ctx context.Context, c *evenet.Conn, addr string, accountID, 
 	}
 	landing := jumpArrivalPoint(destSS, rec.SolarSystemID, beaconPos, hullRadius, excludeID)
 
+	// Departure flash and sound (jump.py JumpDriveOut) for the pilot and the grid, given a moment
+	// to start before the ball leaves.
+	if ds.entity != nil && ds.solarSystem != nil {
+		outArgs := ballFXArgs(ds.entity.ID, "effects.JumpDriveOut")
+		ds.sendSelfFXStamped(func(stamp uint32) error {
+			return destiny.SendSimpleAction(c, globalNodeID, uint64(accountID), stamp, "OnSpecialFX", outArgs...)
+		})
+		broadcastFXAction(ds, "OnSpecialFX", outArgs...)
+		time.Sleep(250 * time.Millisecond)
+	}
+
 	tp := &slashTeleporter{c: c, addr: addr, accountID: accountID,
 		charID: charID, sqldb: sqldb, ds: ds}
 	if _, err := tp.crossSystemJump(ctx, target.SolarSystemID, target.ConstellationID,
 		target.RegionID, landing); err != nil {
 		log.Printf("[%s] jump: crossSystemJump: %v", addr, err)
 		return nil
+	}
+	// Arrival flash and sound (JumpDriveIn): crossSystemJump has sent the new ballpark's SetState,
+	// so the ship's ball exists for the pilot and for anyone already at the beacon.
+	if ds.entity != nil && ds.solarSystem != nil {
+		inArgs := ballFXArgs(ds.entity.ID, "effects.JumpDriveIn")
+		ds.sendSelfFXStamped(func(stamp uint32) error {
+			return destiny.SendSimpleAction(c, globalNodeID, uint64(accountID), stamp, "OnSpecialFX", inArgs...)
+		})
+		broadcastFXAction(ds, "OnSpecialFX", inArgs...)
 	}
 	// The criminal timer follows the pilot, as through a stargate.
 	carryCriminalFlag(oldSysID, target.SolarSystemID, charID)

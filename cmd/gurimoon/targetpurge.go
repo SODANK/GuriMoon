@@ -112,4 +112,6 @@ func sendTargetLost(c *evenet.Conn, accountID int64, tid uint32) {
 		marshal.PyInt{Value: uint64(tid)},
 		marshal.PyNone{},
 	}})
+	// An involuntary loss only (ball gone, never a pilot's own unlock): "Target is lost".
+	voiceCue(c, accountID, "TargetLost", nil)
 }

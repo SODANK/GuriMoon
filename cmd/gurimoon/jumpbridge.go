@@ -66,7 +66,7 @@ func openJumpBridge(c *evenet.Conn, addr string, accountID, charID int64,
 
 	// A bridge is a jump for everyone who takes it, so the same rule applies.
 	if destinationIsHighsec(ds.sysID) {
-		cynoNotify(c, accountID, "A jump portal cannot be opened in empire space.")
+		voiceCue(c, accountID, "CantInEmpireSpace", nil)
 		return false
 	}
 	if getJumpBridge(ds.shipID) != nil {

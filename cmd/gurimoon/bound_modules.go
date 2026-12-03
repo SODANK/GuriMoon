@@ -842,6 +842,7 @@ func boundActivate(cc *callCtx) error {
 			go capBoosterLoop(cbLoopCtx, c, addr, accountID, charID, ds, actModID, actModTypeID, actModFlag, actEffectName, actDurationMs, cbAmount, sqldb)
 		} else {
 			log.Printf("[%s] bound.Activate: cap booster mod=%d has no charge loaded — no effect", addr, actModID)
+			voiceCueModule(c, accountID, "NoCharges", "launcher", sqldb, actModTypeID)
 		}
 	}
 	// Remote repair (remoterep.go): the target is mended each cycle. Its loop is registered in
@@ -1067,6 +1068,8 @@ func boundDeactivate(cc *callCtx) error {
 		if newSpeed, removed := ds.entity.RemoveSpeedModifier(deactModID); removed {
 			broadcastSetMaxSpeed(ds, ds.entity, newSpeed)
 			clearMWDBloom(ds.entity)
+			// Engine flare down in a second; BoosterShort.Stop does nothing, so it would coast 30 s.
+			sendBoosterFX(ds, c, uint64(accountID), dogma.FXGUIDBoosterStop)
 			log.Printf("[%s] prop mod OFF: mod=%d maxVel=%.0f m/s", addr, deactModID, newSpeed)
 		}
 		// A cloaking device switched off: reveal the ship and start its delays. No-op for

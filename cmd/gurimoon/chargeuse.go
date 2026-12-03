@@ -78,6 +78,7 @@ func capBoosterLoop(ctx context.Context, c *evenet.Conn, addr string, accountID,
 		if !loaded {
 			log.Printf("[%s] cap booster: mod=%d has no charge left, stopping", addr, modItemID)
 			stop()
+			voiceCueModule(c, accountID, "NoCharges", "launcher", sqldb, modTypeID)
 			return
 		}
 		newVal := ds.entity.BoostCap(boostAmount)
@@ -90,6 +91,7 @@ func capBoosterLoop(ctx context.Context, c *evenet.Conn, addr string, accountID,
 		}
 		if depleted {
 			stop()
+			voiceCueModule(c, accountID, "NoCharges", "launcher", sqldb, modTypeID)
 			return
 		}
 	}

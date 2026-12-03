@@ -132,7 +132,7 @@ func lightCynoField(c *evenet.Conn, addr string, accountID, charID int64,
 	if globalCelestialCache != nil {
 		if sec, ok := globalCelestialCache.GetSecurity(ds.sysID); ok && sec >= highsecFloor {
 			log.Printf("[%s] cyno: refused — system %d is highsec (%.2f)", addr, ds.sysID, sec)
-			cynoNotify(c, accountID, "A cynosural field cannot be lit in empire space.")
+			voiceCue(c, accountID, "CantInEmpireSpace", nil)
 			return false
 		}
 	}

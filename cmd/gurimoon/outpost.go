@@ -69,6 +69,9 @@ func handlePlatformEffect(ds *destinyConn, addr string, charID, itemID, effectID
 	case effectAnchorDrop:
 		if err := anchorPlatformForPlayer(ds, addr, charID, itemID, sqldb); err != nil {
 			log.Printf("[%s] platform %d anchor refused: %v", addr, itemID, err)
+			if m, ok := evedb.AsClientMsg(err); ok {
+				dsVoiceCue(ds, m.Key, m.Dict)
+			}
 			platformNotify(ds, "Cannot anchor: "+err.Error())
 		}
 		return true
@@ -164,8 +167,9 @@ func anchorPlatformForPlayer(ds *destinyConn, addr string, charID, itemID int64,
 		return err
 	}
 	if !foundPlanet || dist > maxAnchorPlanetDist {
-		return fmt.Errorf("an outpost must be anchored within %.0f km of a planet (nearest: %.0f km)",
-			maxAnchorPlanetDist/1000, dist/1000)
+		return evedb.MsgErr("CantBuildNoPlanetNearby", nil, fmt.Sprintf(
+			"an outpost must be anchored within %.0f km of a planet (nearest: %.0f km)",
+			maxAnchorPlanetDist/1000, dist/1000))
 	}
 	occupied, what, err := evedb.PlanetOccupancy(ctx, sqldb, planetID)
 	if err != nil {

@@ -104,6 +104,7 @@ func stopModuleNow(c *evenet.Conn, addr string, accountID, charID int64, ds *des
 		if newSpeed, removed := ds.entity.RemoveSpeedModifier(modID); removed {
 			broadcastSetMaxSpeed(ds, ds.entity, newSpeed)
 			clearMWDBloom(ds.entity)
+			sendBoosterFX(ds, c, uint64(accountID), dogma.FXGUIDBoosterStop)
 		}
 	}
 	if isResistEffectName(mod.effectName) {

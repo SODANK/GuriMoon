@@ -323,6 +323,11 @@ func scoopFromCall(ds *destinyConn, addr string, charID int64, args marshal.PyTu
 // line. POS actions arrive on inline binds or dogma Activates whose reply has
 // already gone out, so no exception can reach the pilot.
 func posRefusal(ds *destinyConn, action string, err error) {
+	// A refusal with a client message key speaks it (CantAnchorNoMoonNearby), then the notify line
+	// carries the detail.
+	if m, ok := evedb.AsClientMsg(err); ok {
+		dsVoiceCue(ds, m.Key, m.Dict)
+	}
 	msg := err.Error()
 	if msg != "" {
 		msg = strings.ToUpper(msg[:1]) + msg[1:]
@@ -436,15 +441,16 @@ func anchorStructureForPlayer(ds *destinyConn, addr string, charID, itemID int64
 		return err
 	}
 	if !foundMoon {
-		return fmt.Errorf("this system has no moons to anchor at")
+		return evedb.MsgErr("CantAnchorNoMoonNearby", nil, "this system has no moons to anchor at")
 	}
 	if dist > maxMoonDist {
 		// moonAnchorDistance is measured from the warp-in point, which sits half a
 		// radius above the surface; a pilot anchoring where they landed is accepted.
 		wi, wErr := evedb.MoonWarpIn(ctx, sqldb, moonID)
 		if wErr != nil || math.Sqrt((x-wi[0])*(x-wi[0])+(y-wi[1])*(y-wi[1])+(z-wi[2])*(z-wi[2])) > maxMoonDist {
-			return fmt.Errorf("control towers must be anchored within %.0f km of a moon or its warp-in point (nearest: %s at %.0f km)",
-				maxMoonDist/1000, moonName, dist/1000)
+			return evedb.MsgErr("CantAnchorNoMoonNearby", nil, fmt.Sprintf(
+				"control towers must be anchored within %.0f km of a moon or its warp-in point (nearest: %s at %.0f km)",
+				maxMoonDist/1000, moonName, dist/1000))
 		}
 	}
 
@@ -465,6 +471,8 @@ func anchorStructureForPlayer(ds *destinyConn, addr string, charID, itemID int64
 	bd, newSlim, dmg := starbaseBallSlimDmg(rec)
 	ss.AddStarbase(bd, newSlim, dmg)
 	broadcastBallSwap(ss, uint32(itemID), bd, newSlim, dmg)
+	// Anchoring animation and CT assemblyb.ogg (anchoring.py AnchorDrop -> SetBuiltStructureGraphics(1)).
+	broadcastBallFX(ss, uint32(itemID), "effects.AnchorDrop")
 	log.Printf("[%s] structure %d anchored at moon %s (%.0f km away) by char %d",
 		addr, itemID, moonName, dist/1000, charID)
 	return nil
@@ -549,6 +557,7 @@ func anchorSlaveStructureForPlayer(
 	bd, newSlim, dmg := starbaseBallSlimDmg(rec)
 	ss.AddStarbase(bd, newSlim, dmg)
 	broadcastBallSwap(ss, uint32(itemID), bd, newSlim, dmg)
+	broadcastBallFX(ss, uint32(itemID), "effects.AnchorDrop") // POS assemblyb.ogg
 	log.Printf("[%s] structure %d (group %d) anchored to tower %d (%.0f km, max %.0f km) by char %d",
 		addr, itemID, slim.GroupID, tower.EntityID, target.Distance/1000, target.MaxRange/1000, charID)
 	return nil
@@ -1079,7 +1088,7 @@ func handleStarbaseBayAdd(
 	// Range: the bind outlives the client's menu, so distance is checked here too.
 	if bd, found := ds.solarSystem.GetStarbaseBall(uint32(structureID)); !found ||
 		!shipWithin(ds, bd.Pos, itemTransferRange+bd.Radius) {
-		return custom("You are too far away from that structure.")
+		return refuse("CantConfigureDistant", nil)
 	}
 	// Flag: evedb.StructureBayFlags is the per-group table (corp hangar
 	// divisions, the refinery's processing area, a sentry's ammunition).
@@ -1250,7 +1259,7 @@ func handleStructureEffect(ds *destinyConn, addr string, charID, itemID, effectI
 	if err != nil || !evedb.StarbaseManagePermitted(rec, corpID, allianceID) {
 		log.Printf("[%s] structureEffect: char %d (corp %d alliance %d) cannot manage tower %d (corp %d alliance %d)",
 			addr, charID, corpID, allianceID, itemID, rec.OwnerCorpID, rec.OwnerAllianceID)
-		platformNotify(ds, "You are not permitted to manage this control tower.")
+		dsVoiceCue(ds, "CantConfigureNotOwner", nil)
 		return true // consumed; refused
 	}
 	if !deployAllowed(ctx, addr, sqldb, rec, charID, structureEffectAction(effectID, activate)) {
@@ -1446,7 +1455,7 @@ func handleSlaveStructureEffect(
 	if err != nil || !evedb.StarbaseManagePermitted(rec, corpID, allianceID) {
 		log.Printf("[%s] structureEffect: char %d cannot manage structure %d (corp %d alliance %d)",
 			addr, charID, itemID, rec.OwnerCorpID, rec.OwnerAllianceID)
-		platformNotify(ds, "You are not permitted to manage this structure.")
+		dsVoiceCue(ds, "CantConfigureNotOwner", nil)
 		return true // consumed; refused
 	}
 	if action := structureEffectAction(effectID, activate); action != "" {
@@ -1576,10 +1585,12 @@ func starbasePushStateAndSchedule(addr string, sqldb *sql.DB, sysMgr *destiny.Sy
 		return ""
 	}
 	_, slim, _ := starbaseBallSlimDmg(rec)
+	prev := oldPosState(ss, uint32(entityID))
 	if !ss.UpdateStarbaseSlim(uint32(entityID), slim) {
 		return ""
 	}
 	n := broadcastSlimChange(ss, slim)
+	posStateFX(ss, uint32(entityID), prev, slim.PosState)
 	return fmt.Sprintf(" State pushed to %d pilot(s) in system.", n)
 }
 
@@ -1605,10 +1616,12 @@ func structurePushStateAndSchedule(addr string, sqldb *sql.DB, sysMgr *destiny.S
 		return ""
 	}
 	_, slim, _ := starbaseBallSlimDmg(rec)
+	prev := oldPosState(ss, uint32(entityID))
 	if !ss.UpdateStarbaseSlim(uint32(entityID), slim) {
 		return ""
 	}
 	n := broadcastSlimChange(ss, slim)
+	posStateFX(ss, uint32(entityID), prev, slim.PosState)
 	return fmt.Sprintf(" State pushed to %d pilot(s) in system.", n)
 }
 

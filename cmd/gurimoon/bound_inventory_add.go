@@ -339,6 +339,9 @@ func boundMultiAdd(cc *callCtx) error {
 				slotType, stErr := evedb.GetModuleSlotType(ctx, sqldb, oldER.TypeID)
 				if stErr != nil {
 					log.Printf("[%s] bound.MultiAdd: type %d is not fittable (%v)", addr, oldER.TypeID, stErr)
+					if dogma.SlotTypeForFlag(targetFlag) != "" {
+						voiceCue(c, accountID, "InvalidItemForSlot", nil)
+					}
 					continue
 				}
 				wantRack := dogma.SlotTypeForFlag(targetFlag)
@@ -357,10 +360,12 @@ func boundMultiAdd(cc *callCtx) error {
 				}
 				if dogma.SlotIndexForFlag(targetFlag) >= rackMax {
 					log.Printf("[%s] bound.MultiAdd: flag %d out of range — hull has %d %s slots", addr, targetFlag, rackMax, slotType)
+					voiceCue(c, accountID, "InvalidItemForSlot", nil)
 					continue
 				}
 				if occ, _ := evedb.IsModuleSlotOccupied(ctx, sqldb, shipID, targetFlag); occ {
 					log.Printf("[%s] bound.MultiAdd: slot flag %d already occupied on ship %d", addr, targetFlag, shipID)
+					voiceCue(c, accountID, "SlotAlreadyOccupied", nil)
 					continue
 				}
 			}
@@ -1210,6 +1215,9 @@ func boundAdd(cc *callCtx) error {
 				slotType, stErr := evedb.GetModuleSlotType(ctx, sqldb, oldER.TypeID)
 				if stErr != nil {
 					log.Printf("[%s] bound.Add: type %d is not fittable (%v)", addr, oldER.TypeID, stErr)
+					if dogma.SlotTypeForFlag(targetFlag) != "" {
+						return clientMsgErr(c, pkt, accountID, "InvalidItemForSlot", nil)
+					}
 					return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
 				}
 				wantRack := dogma.SlotTypeForFlag(targetFlag)
@@ -1233,11 +1241,11 @@ func boundAdd(cc *callCtx) error {
 				}
 				if dogma.SlotIndexForFlag(targetFlag) >= rackMax {
 					log.Printf("[%s] bound.Add: flag %d out of range — hull has %d %s slots", addr, targetFlag, rackMax, slotType)
-					return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
+					return clientMsgErr(c, pkt, accountID, "InvalidItemForSlot", nil)
 				}
 				if occ, _ := evedb.IsModuleSlotOccupied(ctx, sqldb, shipID, targetFlag); occ {
 					log.Printf("[%s] bound.Add: slot flag %d already occupied on ship %d", addr, targetFlag, shipID)
-					return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
+					return clientMsgErr(c, pkt, accountID, "SlotAlreadyOccupied", nil)
 				}
 			}
 			if targetFlag == 0 {

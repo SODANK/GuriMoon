@@ -524,6 +524,9 @@ func boundMultiMerge(cc *callCtx) error {
 			srcER.OwnerID != charID || dstER.OwnerID != charID ||
 			srcER.LocationID != dstER.LocationID || srcER.Flag != dstER.Flag {
 			log.Printf("[%s] bound.MultiMerge: refusing %d→%d (type/owner/location mismatch)", addr, srcER.ItemID, dstER.ItemID)
+			if srcER.TypeID == dstER.TypeID && (srcER.Singleton != 0 || dstER.Singleton != 0) {
+				voiceCue(c, accountID, "CannotMergeSingletonItems", nil)
+			}
 			continue
 		}
 		// A worn item (a used crystal) keeps its own damage row and never merges.
@@ -1255,6 +1258,14 @@ func jettisonItems(c *evenet.Conn, addr string, accountID, charID int64, ids []i
 	}
 
 	spawnLootContainerBall(ds.solarSystem, sqldb, containerID, containerPos, charID)
+	// The ejection puff and its sound on the ship (effects2/jettison.py), for the pilot and the grid.
+	if ds.entity != nil {
+		jetArgs := ballFXArgs(ds.entity.ID, "effects.Jettison")
+		ds.sendSelfFXStamped(func(stamp uint32) error {
+			return destiny.SendSimpleAction(c, globalNodeID, uint64(accountID), stamp, "OnSpecialFX", jetArgs...)
+		})
+		broadcastFXAction(ds, "OnSpecialFX", jetArgs...)
+	}
 	for typeID := range types {
 		customsNoteJettison(ds.solarSystem, charID, containerID, typeID, containerPos)
 	}

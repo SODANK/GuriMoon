@@ -14278,6 +14278,13 @@ func handleBeyonce(c *evenet.Conn, addr string, cs *server.CallStream, pkt *even
 				if gateID != 0 {
 					broadcastFXAction(ds, "OnSpecialFX", gateFXArgs...)
 				}
+				// The arrival flash on the ship (warpEntry.blue) with its sound; the gate cloak keeps it
+				// off everyone else's grid, so it goes to the pilot alone.
+				jumpInArgs := ballFXArgs(uint32(ds.dm.EntityID), "effects.JumpIn")
+				ds.sendSelfFXStamped(func(jiStamp uint32) error {
+					return destiny.SendSimpleAction(c, globalNodeID, uint64(accountID), jiStamp,
+						"OnSpecialFX", jumpInArgs...)
+				})
 				// Gate cloak visual (CloakRegardless). OnSpecialFX is stamp-agnostic, so it rides the
 				// current stamp like the gate flash above.
 				ds.sendSelfFXStamped(func(cloakStamp uint32) error {
@@ -18657,7 +18664,10 @@ func finishStarbaseOnlining(sqldb *sql.DB, entityID int64) {
 		return // not loaded; on-entry loader will present the online state
 	}
 	_, slim, _ := starbaseBallSlimDmg(rec)
+	prevPos := oldPosState(ss, uint32(entityID))
 	ss.UpdateStarbaseSlim(uint32(entityID), slim)
+	// The tower's online animation and CT onlineb.ogg; the client only fires it for slaves.
+	defer posStateFX(ss, uint32(entityID), prevPos, slim.PosState)
 
 	ffBd, ffSlim, ffDmg := starbaseForcefield(sqldb, rec)
 	if _, exists := ss.GetStarbasePosition(ffBd.EntityID); !exists {
@@ -19218,6 +19228,7 @@ func capMaintLoop(ctx context.Context, c *evenet.Conn, addr string, accountID, c
 				if newSpeed, removed := ds.entity.RemoveSpeedModifier(modItemID); removed {
 					broadcastSetMaxSpeed(ds, ds.entity, newSpeed)
 					clearMWDBloom(ds.entity)
+					sendBoosterFX(ds, c, uint64(accountID), dogma.FXGUIDBoosterStop)
 				}
 			}
 			if isResistEffectName(effectName) {
@@ -19971,6 +19982,7 @@ func miningCycleLoop(ctx context.Context, c *evenet.Conn, addr string, accountID
 
 		reason, stop := doMiningYield(1.0)
 		if stop {
+			miningStopVoice(c, accountID, sqldb, modTypeID, reason)
 			stopCycle(reason)
 			return
 		}
@@ -20698,6 +20710,7 @@ func weaponCycleLoop(ctx context.Context, c *evenet.Conn, addr string, accountID
 
 		if ammoOut {
 			stopWeaponFX(c, addr, accountID, charID, ds, modItemID, modTypeID, targetID, effectName, sqldb)
+			voiceCueModule(c, accountID, "NoCharges", "launcher", sqldb, modTypeID)
 			return
 		}
 
