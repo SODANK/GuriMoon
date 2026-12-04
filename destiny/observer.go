@@ -15,8 +15,10 @@ func BallDescForObserver(bd BallDesc, knows func(uint32) bool) BallDesc {
 	switch bd.Mode {
 	case ModeWarp:
 		// The warping manager still sits at the departure point with the destination in
-		// its tail. Publish the ball where it is going, at rest.
-		bd.Pos = bd.TargetPos
+		// its tail. Publish the ball where it will stop, at rest: the landing, not the warp
+		// target itself, which for a warp to a pilot is that pilot's own position and made
+		// the arrival show at 0 km and then snap out to its range (#32).
+		bd.Pos = warpLandingOf(bd)
 		return stopBall(bd)
 	case ModeFollow, ModeMissile:
 		if !ballKnown(knows, bd.FollowID) {
@@ -64,6 +66,20 @@ func stopBall(bd BallDesc) BallDesc {
 	bd.OrbitID = 0
 	bd.OrbitDist = 0
 	return bd
+}
+
+// warpLandingOf is where a ModeWarp ball stops: the recorded landing when its owner set
+// one, otherwise the target pulled back FollowRange (the warp-exit distance) toward the
+// ball's position, which stays at the tunnel entry for the whole warp (Manager.warpPos
+// uses the same end point).
+func warpLandingOf(bd BallDesc) Vec3 {
+	if !bd.WarpLanding.IsZero() {
+		return bd.WarpLanding
+	}
+	if back := bd.Pos.Sub(bd.TargetPos); bd.FollowRange > 0 && !back.IsZero() {
+		return bd.TargetPos.Add(back.Normalize().Scale(bd.FollowRange))
+	}
+	return bd.TargetPos
 }
 
 func ballKnown(knows func(uint32) bool, id uint32) bool {

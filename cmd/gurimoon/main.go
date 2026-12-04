@@ -3640,7 +3640,7 @@ func handleConn(raw gonet.Conn, sqldb *sql.DB, cacheStore *evecache.Store, lscRe
 	var stationID int64
 	agentBinds := &agentBindState{}
 
-	ds = &destinyConn{stamp: 1, sysMgr: sysMgr, dungeonRefresh: make(chan int64, 1), dunWaveSpawn: make(chan dunWaveReq, 8), dunRespawn: make(chan dunRespawnReq, 4), dockCheck: make(chan struct{}, 1), gangWarp: make(chan gangWarpReq, 1), missionEnded: make(chan int64, 4), playerDeath: make(chan playerDeathReq, 2), stampResync: make(chan struct{}, 1), warpPropModOff: make(chan uint64, 1), lastActivity: time.Now(), stationIDPtr: &stationID}
+	ds = &destinyConn{stamp: 1, sysMgr: sysMgr, dungeonRefresh: make(chan int64, 1), dunWaveSpawn: make(chan dunWaveReq, 8), dunRespawn: make(chan dunRespawnReq, 4), dockCheck: make(chan struct{}, 1), gangWarp: make(chan gangWarpReq, 1), missionEnded: make(chan int64, 4), playerDeath: make(chan playerDeathReq, 2), stampResync: make(chan struct{}, 1), warpPropModOff: make(chan uint64, 1), warpNavReplay: make(chan warpNavDone, 1), lastActivity: time.Now(), stationIDPtr: &stationID}
 	// The checker goroutine and the station clearance slot end with the connection.
 	defer cancelPendingDock(ds)
 
@@ -3746,6 +3746,9 @@ func handleConn(raw gonet.Conn, sqldb *sql.DB, cacheStore *evecache.Store, lscRe
 			if gen == ds.warpGen {
 				stopPropModsForWarp(c, addr, accountID, charID, ds, sqldb)
 			}
+
+		case done := <-ds.warpNavReplay:
+			replayParkedNav(ds, done)
 
 		case <-ds.stampResync:
 			// Re-check here: a SetState the pilot triggered (jump, undock) may have fixed the lead
@@ -13858,6 +13861,14 @@ type destinyConn struct {
 	// is the warp generation, so a request outlived by a newer warp is dropped.
 	warpPropModOff chan uint64
 
+	// warpExiting is set by the warp goroutine from the modelled dll exit until the warp ends:
+	// nav calls arriving then are parked (parkNavDuringWarpExit) instead of dropped, and run
+	// at the landing (#5). warpNavReplay carries the end of the warp to the connection
+	// goroutine (replayParkedNav). parkedNav is connection-goroutine only.
+	warpExiting   atomic.Bool
+	warpNavReplay chan warpNavDone
+	parkedNav     []*callCtx
+
 	// Dungeon logic trigger state for the loaded room (dungeon_triggers.go), guarded by
 	// dunTrigMu: roomEnter fires on the connection goroutine, npcKilled/roomCleared on NPC
 	// tick goroutines. dunWaveGroups/dunWavesOut drive the auto-wave chain.
@@ -16425,6 +16436,25 @@ func ensureBallsKnownQueued(p *destiny.Entity, ents ...*destiny.Entity) bool {
 	return ensureBallsKnownMode(p, true, ents...)
 }
 
+// activeEffectReplay builds the OnSpecialFX start actions that replay the ongoing effects
+// of balls a pilot is being handed for the first time (AddBalls carries no effectStates):
+// fx[i] replays an effect of ball owners[i]. EWAR aimed at the pilot also yields the jam
+// events for their bars. Nil entries are skipped.
+func activeEffectReplay(ents []*destiny.Entity) (fx []marshal.PyRep, owners []uint32, jam []marshal.PyRep) {
+	for _, e := range ents {
+		if e == nil {
+			continue
+		}
+		effects := e.GetActiveEffects()
+		for _, ae := range effects {
+			fx = append(fx, destiny.BuildEffectAction(ae))
+			owners = append(owners, e.ID)
+		}
+		jam = append(jam, destiny.JamEventsForEffects(effects)...)
+	}
+	return fx, owners, jam
+}
+
 func ensureBallsKnownMode(p *destiny.Entity, queued bool, ents ...*destiny.Entity) bool {
 	if p == nil || p.Conn == nil || !p.HasBallparkState() {
 		return false
@@ -16478,17 +16508,11 @@ func ensureBallsKnownMode(p *destiny.Entity, queued bool, ents ...*destiny.Entit
 	// AddBalls carries no effectStates, so the delivered entities' ongoing effects are replayed in the
 	// same packet under the same stamp (one client sim-second per catch-up, not two). Weapon fire keeps
 	// cycling and the red box appears for a pilot warping into a fight; the client keeps action order.
-	var fxActions, jamEvents []marshal.PyRep
-	var fxOwners []uint32 // fxOwners[i] is the ball fxActions[i] replays an effect of
-	for _, id := range claimed {
-		effects := byID[id].GetActiveEffects()
-		for _, ae := range effects {
-			fxActions = append(fxActions, destiny.BuildEffectAction(ae))
-			fxOwners = append(fxOwners, id)
-		}
-		// EWAR effects aimed at this pilot also yield the jam events for their bars.
-		jamEvents = append(jamEvents, destiny.JamEventsForEffects(effects)...)
+	claimedEnts := make([]*destiny.Entity, len(claimed))
+	for i, id := range claimed {
+		claimedEnts[i] = byID[id]
 	}
+	fxActions, fxOwners, jamEvents := activeEffectReplay(claimedEnts)
 
 	// Over the stamp ceiling the catch-up is queued, not minted: N NPCs locking or shooting a
 	// pilot in one second each minted their own AddBalls, the lead jumped by N and the client
@@ -16619,7 +16643,7 @@ func startBallparkReconciliation(ctx context.Context, ds *destinyConn, addr stri
 		}
 		if len(missing) > 0 {
 			log.Printf("[%s] reconciliation: delivering %d missing balls", addr, len(missing))
-			ensureBallsKnown(ent, missing...)
+			ensureBallsKnownQueued(ent, missing...)
 		}
 
 		// Prune pass. Synthetic ball IDs are excluded (reconcilePruneSpares): a client-only ball has no
@@ -19133,9 +19157,11 @@ func siteLandingBuffer(requested float64, requestedSet bool) float64 {
 const defaultWarpToRange = 15000.0
 
 // observerWarpVisibleSecs is how long a warping ship stays in bystanders' ballparks:
-// until its warp curve leaves the grid (destiny.GridExitSec), bounded by tunnelSecs.
+// until its warp curve leaves the grid, counted from when their dll arms the WarpTo
+// (destiny.ObserverDepartSec, as rolebot warps use), bounded by tunnelSecs. Bare
+// GridExitSec removed the ball while it was still on grid.
 // See docs/main-s11-notes.md#departure-removal-timing.
-var observerWarpVisibleSecs = destiny.GridExitSec
+var observerWarpVisibleSecs = destiny.ObserverDepartSec
 
 // maxWarpSparePasses bounds how many consecutive reconciliation passes may spare a
 // mid-warp ball from the prune; 12 passes of the 10 s sweep outlast any warp.

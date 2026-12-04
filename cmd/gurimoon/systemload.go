@@ -235,7 +235,7 @@ func ensureSystemLoaded(sysMgr *destiny.SystemManager, sysID int64, sqldb *sql.D
 				if !p.IsPlayer || p.Conn == nil || p.Conn.IsClosed() {
 					continue
 				}
-				ensureBallsKnown(p, joined...)
+				ensureBallsKnownQueued(p, joined...)
 			}
 		} else {
 			// Notify players in the new bubble that this entity arrived.
@@ -243,13 +243,13 @@ func ensureSystemLoaded(sysMgr *destiny.SystemManager, sysID int64, sqldb *sql.D
 				if mate.Conn == nil || mate.Conn.IsClosed() {
 					continue
 				}
-				ensureBallsKnown(mate, entity)
+				ensureBallsKnownQueued(mate, entity)
 			}
 
 			// A player flying sublight into a new bubble also needs that bubble's dynamic contents, or it
 			// sees nothing of the new grid until it warps.
 			if entity.IsPlayer && entity.Conn != nil && !entity.Conn.IsClosed() {
-				ensureBallsKnown(entity, sys.GetBubbleEntitiesExcept(entity.ID)...)
+				ensureBallsKnownQueued(entity, sys.GetBubbleEntitiesExcept(entity.ID)...)
 			}
 		}
 

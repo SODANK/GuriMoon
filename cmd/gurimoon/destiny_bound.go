@@ -29,6 +29,12 @@ func handleDestinyBoundCall(cc *callCtx) error {
 	switch cs.Method {
 	case "Stop", "GotoDirection", "GotoPoint", "GotoBookmark", "FollowBall", "Orbit", "SetSpeedFraction", "WarpToStuff", "StargateJump":
 		if warpNavLocked(ds) {
+			// In the last seconds of the warp the client's dll has already left the tunnel and
+			// applies the click at decel speed. Dropping it left the client flying at ~4000 m/s
+			// where the server had the ship parked (#5): hold it and run it at the landing.
+			if parkNavDuringWarpExit(cc) {
+				return nil
+			}
 			log.Printf("[%s] → destiny.%s ignored — ship is in warp", addr, cs.Method)
 			return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
 		}
@@ -925,4 +931,99 @@ func queuedNote(queued bool) string {
 		return " (over stamp ceiling, echo queued)"
 	}
 	return ""
+}
+
+// maxParkedNav bounds the nav calls held through one warp exit; past it the oldest is
+// answered and dropped.
+const maxParkedNav = 4
+
+// warpNavDone is the warp goroutine's word to the connection goroutine that the warp
+// holding generation gen is over: landed, or cancelled/superseded.
+type warpNavDone struct {
+	gen    uint64
+	landed bool
+}
+
+// parkNavDuringWarpExit holds a nav call that arrives while the warp is exiting (the
+// modelled dll exit to the landing) instead of dropping it. The call's reply waits too:
+// replayParkedNav answers it when it runs it after the landing. Warp and jump requests,
+// and clicks earlier in the tunnel, are not parked. Connection goroutine only.
+func parkNavDuringWarpExit(cc *callCtx) bool {
+	ds := cc.ds
+	switch cc.cs.Method {
+	case "Stop", "GotoDirection", "GotoPoint", "GotoBookmark", "FollowBall", "Orbit", "SetSpeedFraction":
+	default:
+		return false
+	}
+	if !ds.warpExiting.Load() {
+		return false
+	}
+	if len(ds.parkedNav) >= maxParkedNav {
+		old := ds.parkedNav[0]
+		ds.parkedNav = ds.parkedNav[1:]
+		log.Printf("[%s] → destiny.%s dropped — parked nav queue full", old.addr, old.cs.Method)
+		_ = server.SendCallRsp(old.c, old.pkt, old.accountID, marshal.PyNone{})
+	}
+	ds.parkedNav = append(ds.parkedNav, cc)
+	log.Printf("[%s] → destiny.%s parked — warp exiting, runs at the landing (%d held)", cc.addr, cc.cs.Method, len(ds.parkedNav))
+	return true
+}
+
+// signalWarpNavDone tells the connection goroutine the warp of generation gen is over, so
+// it can run or answer the nav calls parked during its exit. Never blocks: a stale
+// signal still in the channel is replaced.
+func signalWarpNavDone(ds *destinyConn, gen uint64, landed bool) {
+	msg := warpNavDone{gen: gen, landed: landed}
+	select {
+	case ds.warpNavReplay <- msg:
+	default:
+		select {
+		case <-ds.warpNavReplay:
+		default:
+		}
+		select {
+		case ds.warpNavReplay <- msg:
+		default:
+		}
+	}
+}
+
+// replayParkedNav runs on the connection goroutine when a warp ends. After a landing of
+// the current warp it first rests the pilot's ball where the server holds it (zero
+// velocity at the landing: the client may have applied a parked click at decel speed),
+// then dispatches each parked call in order, each answering its own request. Otherwise
+// (cancelled, or a newer warp holds the helm) the parked calls are answered and dropped.
+func replayParkedNav(ds *destinyConn, done warpNavDone) {
+	parked := ds.parkedNav
+	ds.parkedNav = nil
+	if len(parked) == 0 {
+		return
+	}
+	if !done.landed || done.gen != ds.warpGen || ds.dm == nil || warpNavLocked(ds) {
+		for _, cc := range parked {
+			log.Printf("[%s] → destiny.%s dropped — warp did not land", cc.addr, cc.cs.Method)
+			_ = server.SendCallRsp(cc.c, cc.pkt, cc.accountID, marshal.PyNone{})
+		}
+		return
+	}
+	dm := ds.dm
+	first := parked[0]
+	pos := dm.Pos
+	id := marshal.PyInt{Value: uint64(dm.EntityID)}
+	ds.syncStamp()
+	if err := dm.SendStampedUrgent(func(stamp uint32) error {
+		return destiny.SendActionList(first.c, globalNodeID, uint64(first.accountID), stamp,
+			destiny.BuildSimpleAction("SetBallVelocity", id,
+				marshal.PyReal{Value: 0}, marshal.PyReal{Value: 0}, marshal.PyReal{Value: 0}),
+			destiny.BuildSimpleAction("SetBallPosition", id,
+				marshal.PyReal{Value: pos.X}, marshal.PyReal{Value: pos.Y}, marshal.PyReal{Value: pos.Z}))
+	}); err != nil {
+		log.Printf("[%s] warp landing: parked-nav rest correction: %v", first.addr, err)
+	}
+	log.Printf("[%s] warp landing: replaying %d parked nav call(s)", first.addr, len(parked))
+	for _, cc := range parked {
+		if err := handleDestinyBoundCall(cc); err != nil {
+			log.Printf("[%s] warp landing: replay destiny.%s: %v", cc.addr, cc.cs.Method, err)
+		}
+	}
 }

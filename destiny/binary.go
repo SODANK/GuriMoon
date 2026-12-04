@@ -58,6 +58,11 @@ type BallDesc struct {
 	OrbitDist       float64 // ORBIT
 	WarpEffectStamp uint32  // warp mode: animation sync stamp
 	WarpOwnerID     uint32  // warp mode: owner entity (charID)
+
+	// WarpLanding is server-only and never encoded: the exact landing point of a warp
+	// (Manager.SetWarpLanding), zero when unknown. BallDescForObserver parks a
+	// first-sight warping ball there.
+	WarpLanding Vec3
 }
 
 // EncodeSetState builds the binary destiny blob for SetState (CreateBallpark).

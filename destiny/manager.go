@@ -72,6 +72,10 @@ type Manager struct {
 	// position from these two for callers that need it.
 	warpOrigin    Vec3
 	warpStartedAt time.Time
+	// warpLanding is the exact landing point when the warp's owner knows it (a player warp
+	// after its arrival-lane claim, which can sit off the origin-target line). Zero means
+	// unknown: observers then derive it from targetPos and warpExitDist. See SetWarpLanding.
+	warpLanding Vec3
 
 	// TargetLookup resolves an entity ID to its current position.
 	// Set by the caller to enable follow/orbit to track other entities.
@@ -585,6 +589,7 @@ func (m *Manager) WarpTo(dest Vec3, effectStamp, ownerID uint32, exitDist float6
 	m.warpEffectStamp = effectStamp
 	m.warpOwnerID = ownerID
 	m.warpExitDist = exitDist
+	m.warpLanding = Vec3{}
 	m.warpDistance = dest.Sub(m.Pos).Len()
 	m.activeSpeedFraction = m.userSpeedFraction
 	// Set velocity toward destination so ball encoding shows correct heading.
@@ -592,6 +597,13 @@ func (m *Manager) WarpTo(dest Vec3, effectStamp, ownerID uint32, exitDist float6
 	if !dir.IsZero() {
 		m.Vel = dir.Normalize().Scale(m.EffectiveMaxVelocity())
 	}
+}
+
+// SetWarpLanding records the exact landing point of the warp WarpTo just began, so a
+// first-sight observer is shown the ship where it will stop rather than on the warp
+// target itself (BallDescForObserver, issue #32). Call it after WarpTo.
+func (m *Manager) SetWarpLanding(p Vec3) {
+	m.warpLanding = p
 }
 
 // ── Getters (for diagnostic logging) ─────────────────────────────────────────
@@ -677,6 +689,7 @@ func (m *Manager) BallDesc() BallDesc {
 		bd.WarpEffectStamp = m.warpEffectStamp
 		bd.WarpOwnerID = m.warpOwnerID
 		bd.FollowRange = m.warpExitDist
+		bd.WarpLanding = m.warpLanding
 	}
 	return bd
 }

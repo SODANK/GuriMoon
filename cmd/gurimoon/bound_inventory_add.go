@@ -248,7 +248,7 @@ func boundMultiAdd(cc *callCtx) error {
 					log.Printf("[%s] bound.MultiAdd: item %d (category %d) is not a drone — skipping drone-bay drop", addr, maItemID, oldER.CategoryID)
 					continue
 				}
-				if shipER != nil {
+				if shipER != nil && !alreadyIn(oldER, shipID, 87) {
 					maHullAttrs, _ := evedb.GetTypeAttributes(ctx, sqldb, shipER.TypeID)
 					droneCap := maHullAttrs[dogma.AttrDroneCapacity]
 					usedVol, _ := evedb.GetDroneBayUsedVolume(ctx, sqldb, shipID)
@@ -285,7 +285,7 @@ func boundMultiAdd(cc *callCtx) error {
 			// path would force singleton=1 and quantity=1.
 			if maFlag == 5 {
 				moveQty := oldER.Quantity
-				if shipER != nil {
+				if shipER != nil && !alreadyIn(oldER, shipID, 5) {
 					cargoCap, _ := evedb.GetShipCargoCapacityFitted(ctx, sqldb, shipER.TypeID, shipID)
 					usedVol, _ := evedb.GetCargoUsedVolume(ctx, sqldb, charID, shipID)
 					itemVol := evedb.ItemVolume(ctx, sqldb, oldER.ItemID, oldER.TypeID)
@@ -854,9 +854,9 @@ func boundAdd(cc *callCtx) error {
 				srcIsFittedModule := isFittedModule(oldER)
 				// Space check runs before anything changes, so a refused unfit leaves the
 				// module online with its charge loaded. A fitted module's charge lands in
-				// cargo too.
+				// cargo too. A split or move inside this hold adds no volume (#33).
 				shipER, _ := evedb.GetEntityRow(ctx, sqldb, shipID)
-				if shipER != nil {
+				if shipER != nil && !alreadyIn(oldER, shipID, 5) {
 					cargoCap, _ := evedb.GetShipCargoCapacityFitted(ctx, sqldb, shipER.TypeID, shipID)
 					usedVol, _ := evedb.GetCargoUsedVolume(ctx, sqldb, charID, shipID)
 					itemVol := evedb.ItemVolume(ctx, sqldb, oldER.ItemID, oldER.TypeID)
@@ -955,9 +955,10 @@ func boundAdd(cc *callCtx) error {
 				if moveQty <= 0 || moveQty > oldER.Quantity {
 					moveQty = oldER.Quantity
 				}
-				// Volume check against the hull's droneCapacity (attr 283).
+				// Volume check against the hull's droneCapacity (attr 283). A split inside
+				// the bay adds no volume (#33).
 				shipER, _ := evedb.GetEntityRow(ctx, sqldb, shipID)
-				if shipER != nil {
+				if shipER != nil && !alreadyIn(oldER, shipID, 87) {
 					hullAttrs, _ := evedb.GetTypeAttributes(ctx, sqldb, shipER.TypeID)
 					droneCap := hullAttrs[dogma.AttrDroneCapacity]
 					usedVol, _ := evedb.GetDroneBayUsedVolume(ctx, sqldb, shipID)
@@ -1334,4 +1335,11 @@ func boundAdd(cc *callCtx) error {
 		broadcastSlimItemChange(c, accountID, ds, ds.shipID, sqldb)
 	}
 	return server.SendCallRsp(c, pkt, accountID, marshal.PyNone{})
+}
+
+// alreadyIn reports whether er already sits in locationID under flag, e.g. a stack in
+// this ship's cargo hold (flag 5) or drone bay (87). Splitting or re-dropping such a
+// stack in place changes no used volume, so capacity checks skip it (#33).
+func alreadyIn(er *evedb.EntityRow, locationID, flag int64) bool {
+	return er != nil && er.LocationID == locationID && er.Flag == flag
 }

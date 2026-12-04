@@ -121,3 +121,25 @@ func TestCatchupAddPrecedesQueuedFX(t *testing.T) {
 		t.Fatal("add still pending after the flush")
 	}
 }
+
+// A lingering ship whose client is gone must not mint on every tick: the flush
+// drops the queue and leaves the stamp lead where it was.
+func TestFlushOnClosedConnDropsQueueWithoutMinting(t *testing.T) {
+	p := queueTestPilot(t)
+	p.MarkBallsKnown(90)
+	p.QueueAction("npcfx:90", 90, BuildSimpleAction("OnSpecialFX", marshal.PyInt{Value: 90}))
+	_ = p.Conn.Close()
+	before := p.StampLead()
+
+	for i := 0; i < 5; i++ {
+		if p.FlushQueuedActions(0, true) {
+			t.Fatal("flush reported a send on a closed connection")
+		}
+	}
+	if keys := pendingKeys(p); len(keys) != 0 {
+		t.Fatalf("queue = %v, want empty", keys)
+	}
+	if after := p.StampLead(); after != before {
+		t.Fatalf("lead %+d -> %+d, want no mint", before, after)
+	}
+}

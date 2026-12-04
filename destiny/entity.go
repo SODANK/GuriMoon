@@ -279,7 +279,7 @@ var StampBudgetEnforced = false
 // ErrStampBudget at stampLeadHardCap: ego-ball sends use SendStampedUrgent,
 // other balls QueueAction. See docs/destiny-stamps.md#budget-and-triage.
 func (e *Entity) SendStamped(send func(stamp uint32) error) error {
-	if e.Conn == nil {
+	if e.Conn == nil || e.Conn.IsClosed() {
 		return ErrNoConn
 	}
 	e.wireMu.Lock()
@@ -870,6 +870,16 @@ func (e *Entity) DropPendingAdd(ballID uint32) bool {
 // partition otherwise goes alone under the reused stamp. See docs/destiny-stamps.md#flush-gate.
 func (e *Entity) FlushQueuedActions(nodeID uint64, force bool) bool {
 	if e.Conn == nil {
+		return false
+	}
+	if e.Conn.IsClosed() {
+		// A lingering ship (logoff linger) keeps its Entity after the client is
+		// gone. Every retry here used to mint, fail and re-queue, so the lead ran
+		// to hundreds and the queue grew for the whole linger. The client holds
+		// no ballpark any more: drop the queue, mint nothing.
+		e.mu.Lock()
+		e.pendingActions = nil
+		e.mu.Unlock()
 		return false
 	}
 	e.wireMu.Lock()

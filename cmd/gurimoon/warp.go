@@ -189,6 +189,14 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 		// armWarpMirror).
 		var warpMirrorMates []*destiny.Entity
 		warpLanded := false
+		// Hand the nav calls parked during the exit (#5) back to the connection goroutine on
+		// every way out: run after a landing, answered and dropped otherwise.
+		defer func() {
+			if ds.warpGen == warpGen {
+				ds.warpExiting.Store(false)
+			}
+			signalWarpNavDone(ds, warpGen, warpLanded)
+		}()
 		// A warp that never lands leaves witnesses holding a ball that never arrives, and the
 		// reconciler spares mid-warp balls. Withdraw it on every exit that is not a landing.
 		defer func() {
@@ -303,6 +311,9 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 
 		ds.syncStamp()
 		dm.WarpTo(celestialPos, effectStamp, uint32(ds.charID), warpExitDist)
+		// The lane-claimed landing can sit off the celestial line: first-sight observers are
+		// shown the ship there, not on the target (#32).
+		dm.SetWarpLanding(landing)
 		if ds.entity != nil {
 			ds.entity.SetWarpPending(false) // IsInWarp() now true
 		}
@@ -361,6 +372,18 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			log.Printf("[%s] warp engage: cleared targets", addr)
 		}
 
+		// A hop under the dll's warp floor (destiny.MinWarpDistM) is a sub-warp GotoPoint on every
+		// client (see dungeonRoomSpacing): sent the real landing, witnesses watch the ship crawl off
+		// and vanish. When the landing is off this grid they never see where the warp ends, so they
+		// get a far point on the same line and their dll flies a real warp-out. The arrival grid
+		// gets the same from the warp mirror below.
+		hopLen := landing.Sub(departPos).Len()
+		virtualHop := hopLen > destiny.BubbleRadius && hopLen < destiny.MinWarpDistM
+		mateWarpTo := landing
+		if virtualHop {
+			mateWarpTo = departPos.Add(landing.Sub(departPos).Scale(warpVirtualHopM / hopLen))
+		}
+
 		// Broadcast the warp to bubble-mates (captured before removal).
 		if ds.solarSystem != nil && ds.entity != nil {
 			for _, mate := range departMates {
@@ -372,31 +395,34 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 				mate.FlushQueuedActions(globalNodeID, true)
 				_ = mate.SendStamped(func(mateStamp uint32) error {
 					return destiny.SendWarpTo(mate.Conn, globalNodeID, mate.AccountID, mateStamp,
-						dm.EntityID, landing.X, landing.Y, landing.Z, 0, destiny.WarpSpeedAUperSec)
+						dm.EntityID, mateWarpTo.X, mateWarpTo.Y, mateWarpTo.Z, 0, destiny.WarpSpeedAUperSec)
 				})
+			}
+			if virtualHop && len(departMates) > 0 {
+				log.Printf("[%s] warp DEPART: %.0f m hop under the warp floor, witnesses warp out to a far point", addr, hopLen)
 			}
 		}
 
-		// Sleep through the tunnel in two parts around the observers' removal, which only needs the streak-out.
+		// The observers' removal only needs the streak-out; it runs as the first tunnel event below.
 		// See docs/main-s11-notes.md#departure-removal-timing.
 		hold := math.Min(tunnelSecs, observerWarpVisibleSecs)
-		time.Sleep(time.Duration(hold * float64(time.Second)))
-
-		// Deferred RemoveBalls: the warp-out animation has played on the mates' clients.
-		for _, mate := range departMates {
-			if mate.Conn == nil || !mate.KnowsBall(ds.entity.ID) {
-				continue
+		departRemove := func() {
+			// Deferred RemoveBalls: the warp-out animation has played on the mates' clients.
+			for _, mate := range departMates {
+				if mate.Conn == nil || !mate.KnowsBall(ds.entity.ID) {
+					continue
+				}
+				_ = mate.SendStamped(func(mateStamp uint32) error {
+					return destiny.SendRemoveBalls(mate.Conn, globalNodeID, mate.AccountID, mateStamp, []uint32{ds.entity.ID})
+				})
+				mate.ForgetBalls(ds.entity.ID)
 			}
-			_ = mate.SendStamped(func(mateStamp uint32) error {
-				return destiny.SendRemoveBalls(mate.Conn, globalNodeID, mate.AccountID, mateStamp, []uint32{ds.entity.ID})
-			})
-			mate.ForgetBalls(ds.entity.ID)
 		}
 
 		// Bound the wait before the departure grid's common content comes off the pilot's ballpark
 		// (selfDepartureHold). Dungeon rigid balls come off later, after the arrival pre-render.
 		selfHold := selfDepartureHold(alignSecs, tunnelSecs)
-		tunnelElapsed := hold
+		tunnelElapsed := 0.0
 		sleepUntil := func(t float64) {
 			if d := t - tunnelElapsed; d > 0 {
 				time.Sleep(time.Duration(d * float64(time.Second)))
@@ -469,12 +495,23 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 		// Phase 2b, warp mirror: send the destination grid's witnesses the same WarpTo, WarpMirrorLeadSec
 		// before landing. See docs/destiny-arrival-lanes.md#warp-mirror-the-destination-grid.
 		mirrorAt := math.Max(0, tunnelSecs-destiny.WarpMirrorLeadSec)
+		mirrorOrigin := departPos
+		if virtualHop {
+			// Under the warp floor the mirror flies in from a far point on the approach line, as the
+			// departure grid's witnesses flew out to one. The pilot's own client shows this hop as a
+			// crawl and a snap at the landing step, after the exit buffer: time the mirror to stop
+			// then, allowing for the witness's dll arming lag, and not before the modelled dll exit
+			// (the events below must finish before it).
+			mirrorOrigin = landing.Sub(landing.Sub(departPos).Scale(warpVirtualHopM / hopLen))
+			mirrorAt = math.Min(tunnelSecs-2,
+				math.Max(0, tunnelSecs+warpExitBufferSecs(dm)-destiny.WarpMirrorLeadSec-mirrorArmLagSecs))
+		}
 		armWarpMirror := func() {
 			if ds.solarSystem == nil || ds.entity == nil {
 				return
 			}
 			mirrorPos, mirrorVel, mirrorOK := destiny.WarpMirrorPoint(
-				landing, departPos, destiny.WarpMirrorLeadSec, dm.EffectiveMaxVelocity())
+				landing, mirrorOrigin, destiny.WarpMirrorLeadSec, dm.EffectiveMaxVelocity())
 			if mirrorOK {
 				mirrorBall := destiny.WarpMirrorBallDesc(dm.BallDesc(), mirrorPos, mirrorVel)
 				mirrorBall.CorpID = uint32(ds.corpID)
@@ -527,11 +564,13 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			sendBoosterFXSelf(ds, c, uint64(accountID), dogma.FXGUIDBoosterStop)
 			log.Printf("[%s] warp DECEL: pilot engines off at tunnel+%.1fs (tunnel %.0fs)", addr, engineOffAt, tunnelSecs)
 		}
-		// Tunnel events in time order; on a tie the depart sweep goes before the mirror.
+		// Tunnel events in time order; on a tie the observers' removal goes first, then the depart
+		// sweep, then the mirror.
 		tunnelEvents := []struct {
 			at float64
 			fn func()
 		}{
+			{hold, departRemove},
 			{selfHold, departSweep},
 			{mirrorAt, armWarpMirror},
 		}
@@ -548,6 +587,10 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 		}
 		// The dll's own exit is about 2 s before this point.
 		sleepUntil(tunnelSecs - 2)
+		// From here the client flies the decel itself and acts on clicks: park them (#5).
+		if ds.warpGen == warpGen {
+			ds.warpExiting.Store(true)
+		}
 		if ds.entity != nil {
 			log.Printf("[%s] warp EXIT (modelled dll exit): wall=%d lead=%+d", addr, ds.entity.WallStamp(), ds.entity.StampLead())
 		}
@@ -560,6 +603,11 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			return
 		default:
 		}
+
+		// Requests under 1e10 m are a sub-warp GotoPoint in the dll (0x10017bb0), so only a short hop needs a
+		// position snap; on a real warp it re-issues the landing as a GOTO. See SendWarpLandingBatch.
+		warpDist := celestialPos.Sub(departPos).Len()
+		shortHop := warpDist < destiny.MinWarpDistM
 
 		// Phase 3, natural arrival. Join the destination bubble before dm.Stop() so the BallDesc
 		// is still in warp mode and observers see the ship decelerate in.
@@ -576,34 +624,11 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 					ensureBallsKnown(p, destMates...)
 				}
 			}
-			if len(destMates) > 0 {
-				// Late joiners only: witnesses present at warp start hold the mirror ball. A tunnel-time joiner is
-				// shown the ship parked. See docs/destiny-arrival-lanes.md#warp-mirror-the-destination-grid.
-				bd := destiny.BallDescForObserver(dm.BallDesc(), nil)
-				bd.CorpID = uint32(ds.corpID)
-				bd.Name = ds.ballName()
-				slim := ds.entity.Slim
-				var dmgState destiny.DamageState
-				if ds.entity.HasHP() {
-					dmgState = ds.entity.DamageStateFrac()
-					dmgState.Timestamp = server.Win32TimeNow()
-				} else {
-					dmgState = ds.entity.Damage
-				}
-				dmgMap := map[uint32]destiny.DamageState{ds.entity.ID: dmgState}
-				for _, mate := range destMates {
-					// Claim through the known-ball set: it skips mirrored witnesses and racing broadcasts alike.
-					if mate.Conn == nil || !mate.HasBallparkState() {
-						continue
-					}
-					if len(mate.ClaimUnknownBalls(ds.entity.ID)) == 0 {
-						continue
-					}
-					_ = mate.SendStamped(func(mateStamp uint32) error {
-						return destiny.SendAddBallsFull(mate.Conn, globalNodeID, mate.AccountID, mateStamp,
-							[]destiny.BallDesc{bd}, []destiny.SlimItem{slim}, dmgMap)
-					})
-				}
+			// The pilot's own client shows a short hop only at the landing snap, an exit buffer from
+			// now: telling the grid now puts the ship there seconds before it arrives. Hold the notice
+			// for the landing; mirror witnesses (virtualHop) already hold the ball.
+			if len(destMates) > 0 && !shortHop {
+				notifyWarpArrival(ds, dm, destMates)
 				log.Printf("[%s] warp ARRIVE: %d bubble-mates notified", addr, len(destMates))
 			}
 		}
@@ -643,8 +668,7 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 
 		// Phase 3, exit buffer: wait for the dll's own deceleration curve before Stop; an early Stop ends
 		// the warp short of the destination.
-		inertia := dm.Mass() * dm.Agility() / 1e6
-		exitSecs := math.Max(5, 3+inertia*0.3)
+		exitSecs := warpExitBufferSecs(dm)
 		// A cancel during the exit buffer ends the wait at once.
 		if !tick.Sleep(warpCtx, time.Duration(exitSecs*float64(time.Second))) {
 			warpLog.Info("warp CANCELED", "phase", "exit")
@@ -690,11 +714,6 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			}
 		}
 
-		// Requests under 1e10 m are a sub-warp GotoPoint in the dll (0x10017bb0), so only a short hop needs a
-		// position snap; on a real warp it re-issues the landing as a GOTO. See SendWarpLandingBatch.
-		warpDist := celestialPos.Sub(departPos).Len()
-		shortHop := warpDist < destiny.MinWarpDistM
-
 		ds.syncStamp()
 		dm.SetPosition(landing)
 		// Landing grace is set before Stop() so IsInWarp() and InLandingGrace() are never both
@@ -705,6 +724,15 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			ds.entity.SetNoLockUntil(time.Now().Add(12 * time.Second))
 		}
 		dm.Stop()
+
+		// Short hop: the grid learns of the ship now, with the pilot's own landing snap. Re-read the
+		// bubble: it has had an exit buffer to change since the ARRIVE above.
+		if shortHop && ds.solarSystem != nil && ds.entity != nil {
+			destMates = ds.solarSystem.GetBubbleEntitiesExcept(ds.entity.ID)
+			if n := notifyWarpArrival(ds, dm, destMates); n > 0 {
+				log.Printf("[%s] warp ARRIVE (short hop, at landing): %d bubble-mates notified", addr, n)
+			}
+		}
 
 		// Batch the arrival balls (and, on a short hop, the position snap) at one stamp so the client applies
 		// them atomically; the claim below filters out the pre-rendered room.
@@ -741,6 +769,20 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 		if ds.solarSystem != nil {
 			arrFacings = ds.solarSystem.StructureFacingActions(arrBalls, arrSlims)
 		}
+		// AddBalls carries no effectStates: replay the arrival balls' ongoing effects (miners,
+		// guns, reps, EWAR) on the same stamp, after the balls, or modules already cycling on
+		// the landing grid stay invisible until their next activation (#31). ensureBallsKnown
+		// does the same for catch-up adds.
+		var arrFX, arrJam []marshal.PyRep
+		if ds.solarSystem != nil && len(arrBalls) > 0 {
+			arrEnts := make([]*destiny.Entity, 0, len(arrBalls))
+			for _, b := range arrBalls {
+				if e := ds.solarSystem.GetEntity(b.EntityID); e != nil {
+					arrEnts = append(arrEnts, e)
+				}
+			}
+			arrFX, _, arrJam = activeEffectReplay(arrEnts)
+		}
 		if err := dm.SendStampedUrgent(func(stamp uint32) error {
 			if err := destiny.SendWarpLandingBatch(c, globalNodeID, uint64(accountID), stamp,
 				dm.EntityID, landing.X, landing.Y, landing.Z, shortHop,
@@ -749,7 +791,12 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			}
 			// Moon harvesters on the landing grid face their moon.
 			if len(arrFacings) > 0 {
-				return destiny.SendActionList(c, globalNodeID, uint64(accountID), stamp, arrFacings...)
+				if err := destiny.SendActionList(c, globalNodeID, uint64(accountID), stamp, arrFacings...); err != nil {
+					return err
+				}
+			}
+			if len(arrFX) > 0 || len(arrJam) > 0 {
+				return destiny.SendActionListEvents(c, globalNodeID, uint64(accountID), stamp, arrJam, arrFX...)
 			}
 			return nil
 		}); err != nil {
@@ -758,6 +805,8 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			if ds.entity != nil && len(claimedIDs) > 0 {
 				ds.entity.ForgetBalls(claimedIDs...)
 			}
+		} else if len(arrFX) > 0 {
+			log.Printf("[%s] warp landing: replayed %d effects on %d arrival balls", addr, len(arrFX), len(arrBalls))
 		}
 
 		// Engines out: the dll's decel curve carries no funcName the booster trigger watches, so
@@ -871,4 +920,64 @@ func startPlayerWarp(c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB
 			}()
 		}
 	}()
+}
+
+// notifyWarpArrival adds the arriving ship, parked at its landing, to every grid-mate
+// that does not hold it yet, and returns how many it told. Witnesses that hold the
+// mirror ball, and racing broadcasts, are skipped by the claim. A tunnel-time joiner
+// is shown the ship parked. See docs/destiny-arrival-lanes.md#warp-mirror-the-destination-grid.
+func notifyWarpArrival(ds *destinyConn, dm *destiny.Manager, mates []*destiny.Entity) int {
+	if ds.entity == nil || len(mates) == 0 {
+		return 0
+	}
+	bd := destiny.BallDescForObserver(dm.BallDesc(), nil)
+	bd.CorpID = uint32(ds.corpID)
+	bd.Name = ds.ballName()
+	slim := ds.entity.Slim
+	var dmgState destiny.DamageState
+	if ds.entity.HasHP() {
+		dmgState = ds.entity.DamageStateFrac()
+		dmgState.Timestamp = server.Win32TimeNow()
+	} else {
+		dmgState = ds.entity.Damage
+	}
+	dmgMap := map[uint32]destiny.DamageState{ds.entity.ID: dmgState}
+	told := 0
+	for _, mate := range mates {
+		if mate.Conn == nil || !mate.HasBallparkState() {
+			continue
+		}
+		if len(mate.ClaimUnknownBalls(ds.entity.ID)) == 0 {
+			continue
+		}
+		m := mate
+		if err := m.SendStamped(func(mateStamp uint32) error {
+			return destiny.SendAddBallsFull(m.Conn, globalNodeID, m.AccountID, mateStamp,
+				[]destiny.BallDesc{bd}, []destiny.SlimItem{slim}, dmgMap)
+		}); err != nil {
+			// Roll back as ensureBallsKnown does: a claim that outlives its packet hides the
+			// ball from the reconciler's add pass.
+			m.ForgetBalls(ds.entity.ID)
+			continue
+		}
+		told++
+	}
+	return told
+}
+
+// warpVirtualHopM is how far off a witness's far point sits for a hop under the dll's
+// warp floor (destiny.MinWarpDistM): past the floor with margin, so their dll arms a
+// real warp, not the sub-warp GotoPoint the true landing would give.
+const warpVirtualHopM = 2 * destiny.MinWarpDistM
+
+// mirrorArmLagSecs is how long after the mirror is sent the witness's dll starts flying
+// it: the packet, the stamp it waits for and the tick that applies it (the lag
+// destiny.ObserverDepartSec adds to GridExitSec).
+var mirrorArmLagSecs = destiny.ObserverDepartSec - destiny.GridExitSec
+
+// warpExitBufferSecs is the wait after the tunnel for the dll's own deceleration curve
+// before the server stops the ship; an early Stop ends the warp short of the destination.
+func warpExitBufferSecs(dm *destiny.Manager) float64 {
+	inertia := dm.Mass() * dm.Agility() / 1e6
+	return math.Max(5, 3+inertia*0.3)
 }
