@@ -1737,8 +1737,9 @@ func ESPGetAgentAppearance(ctx context.Context, db *sql.DB, agentID, bloodlineID
 		return a, nil
 	}
 
-	// Compute deterministic defaults (same logic as getNPCAppearance in chardb.go).
-	pickOne := func(query string, args ...interface{}) int64 {
+	// Compute deterministic defaults (same logic as getNPCAppearance in chardb.go, including
+	// dropping the hidden options NPCs never wear).
+	pickOne := func(slot, query string, args ...interface{}) int64 {
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return 0
@@ -1751,24 +1752,25 @@ func ESPGetAgentAppearance(ctx context.Context, db *sql.DB, agentID, bloodlineID
 				ids = append(ids, id)
 			}
 		}
+		ids = withoutNPCWithheld(bloodlineID, gender, slot, ids)
 		if len(ids) == 0 {
 			return 0
 		}
 		return ids[int(agentID%int64(len(ids)))]
 	}
 
-	a.AccessoryID = pickOne("SELECT accessoryID FROM chrBLAccessories WHERE bloodlineID=? AND gender=? ORDER BY accessoryID", bloodlineID, gender)
-	a.BeardID = pickOne("SELECT beardID FROM chrBLBeards WHERE bloodlineID=? AND gender=? ORDER BY beardID", bloodlineID, gender)
-	a.CostumeID = pickOne("SELECT costumeID FROM chrBLCostumes WHERE bloodlineID=? AND gender=? ORDER BY costumeID", bloodlineID, gender)
-	a.DecoID = pickOne("SELECT decoID FROM chrBLDecos WHERE bloodlineID=? AND gender=? ORDER BY decoID", bloodlineID, gender)
-	a.EyebrowsID = pickOne("SELECT eyebrowsID FROM chrBLEyebrows WHERE bloodlineID=? AND gender=? ORDER BY eyebrowsID", bloodlineID, gender)
-	a.EyesID = pickOne("SELECT eyesID FROM chrBLEyes WHERE bloodlineID=? AND gender=? ORDER BY eyesID", bloodlineID, gender)
-	a.HairID = pickOne("SELECT hairID FROM chrBLHairs WHERE bloodlineID=? AND gender=? ORDER BY hairID", bloodlineID, gender)
-	a.LipstickID = pickOne("SELECT lipstickID FROM chrBLLipsticks WHERE bloodlineID=? AND gender=? ORDER BY lipstickID", bloodlineID, gender)
-	a.MakeupID = pickOne("SELECT makeupID FROM chrBLMakeups WHERE bloodlineID=? AND gender=? ORDER BY makeupID", bloodlineID, gender)
-	a.SkinID = pickOne("SELECT skinID FROM chrBLSkins WHERE bloodlineID=? AND gender=? ORDER BY skinID", bloodlineID, gender)
-	a.BackgroundID = pickOne("SELECT backgroundID FROM chrBLBackgrounds ORDER BY backgroundID")
-	a.LightID = pickOne("SELECT lightID FROM chrBLLights ORDER BY lightID")
+	a.AccessoryID = pickOne("accessory", "SELECT accessoryID FROM chrBLAccessories WHERE bloodlineID=? AND gender=? ORDER BY accessoryID", bloodlineID, gender)
+	a.BeardID = pickOne("beard", "SELECT beardID FROM chrBLBeards WHERE bloodlineID=? AND gender=? ORDER BY beardID", bloodlineID, gender)
+	a.CostumeID = pickOne("costume", "SELECT costumeID FROM chrBLCostumes WHERE bloodlineID=? AND gender=? ORDER BY costumeID", bloodlineID, gender)
+	a.DecoID = pickOne("deco", "SELECT decoID FROM chrBLDecos WHERE bloodlineID=? AND gender=? ORDER BY decoID", bloodlineID, gender)
+	a.EyebrowsID = pickOne("eyebrows", "SELECT eyebrowsID FROM chrBLEyebrows WHERE bloodlineID=? AND gender=? ORDER BY eyebrowsID", bloodlineID, gender)
+	a.EyesID = pickOne("eyes", "SELECT eyesID FROM chrBLEyes WHERE bloodlineID=? AND gender=? ORDER BY eyesID", bloodlineID, gender)
+	a.HairID = pickOne("hair", "SELECT hairID FROM chrBLHairs WHERE bloodlineID=? AND gender=? ORDER BY hairID", bloodlineID, gender)
+	a.LipstickID = pickOne("lipstick", "SELECT lipstickID FROM chrBLLipsticks WHERE bloodlineID=? AND gender=? ORDER BY lipstickID", bloodlineID, gender)
+	a.MakeupID = pickOne("makeup", "SELECT makeupID FROM chrBLMakeups WHERE bloodlineID=? AND gender=? ORDER BY makeupID", bloodlineID, gender)
+	a.SkinID = pickOne("skin", "SELECT skinID FROM chrBLSkins WHERE bloodlineID=? AND gender=? ORDER BY skinID", bloodlineID, gender)
+	a.BackgroundID = pickOne("background", "SELECT backgroundID FROM chrBLBackgrounds ORDER BY backgroundID")
+	a.LightID = pickOne("light", "SELECT lightID FROM chrBLLights ORDER BY lightID")
 	return a, nil
 }
 
@@ -2010,29 +2012,33 @@ func espScramblePortraits(ctx context.Context, db *sql.DB, targets []espPortrait
 		return ids
 	}
 
+	// Hidden options (db.IsWithheldFromNPCs) are never scrambled onto an NPC.
 	getOptions := func(bl, g int64) *slotOptions {
 		key := blKey{bl, g}
 		if cached, ok := optCache[key]; ok {
 			return cached
 		}
+		slotIDs := func(slot, query string, args ...interface{}) []int64 {
+			return withoutNPCWithheld(bl, g, slot, queryIDs(query, args...))
+		}
 		opts := &slotOptions{
-			accessory: queryIDs("SELECT accessoryID FROM chrBLAccessories WHERE bloodlineID=? AND gender=? ORDER BY accessoryID", bl, g),
-			beard:     queryIDs("SELECT beardID FROM chrBLBeards WHERE bloodlineID=? AND gender=? ORDER BY beardID", bl, g),
-			costume:   queryIDs("SELECT costumeID FROM chrBLCostumes WHERE bloodlineID=? AND gender=? ORDER BY costumeID", bl, g),
-			deco:      queryIDs("SELECT decoID FROM chrBLDecos WHERE bloodlineID=? AND gender=? ORDER BY decoID", bl, g),
-			eyebrows:  queryIDs("SELECT eyebrowsID FROM chrBLEyebrows WHERE bloodlineID=? AND gender=? ORDER BY eyebrowsID", bl, g),
-			eyes:      queryIDs("SELECT eyesID FROM chrBLEyes WHERE bloodlineID=? AND gender=? ORDER BY eyesID", bl, g),
-			hair:      queryIDs("SELECT hairID FROM chrBLHairs WHERE bloodlineID=? AND gender=? ORDER BY hairID", bl, g),
-			lipstick:  queryIDs("SELECT lipstickID FROM chrBLLipsticks WHERE bloodlineID=? AND gender=? ORDER BY lipstickID", bl, g),
-			makeup:    queryIDs("SELECT makeupID FROM chrBLMakeups WHERE bloodlineID=? AND gender=? ORDER BY makeupID", bl, g),
-			skin:      queryIDs("SELECT skinID FROM chrBLSkins WHERE bloodlineID=? AND gender=? ORDER BY skinID", bl, g),
+			accessory: slotIDs("accessory", "SELECT accessoryID FROM chrBLAccessories WHERE bloodlineID=? AND gender=? ORDER BY accessoryID", bl, g),
+			beard:     slotIDs("beard", "SELECT beardID FROM chrBLBeards WHERE bloodlineID=? AND gender=? ORDER BY beardID", bl, g),
+			costume:   slotIDs("costume", "SELECT costumeID FROM chrBLCostumes WHERE bloodlineID=? AND gender=? ORDER BY costumeID", bl, g),
+			deco:      slotIDs("deco", "SELECT decoID FROM chrBLDecos WHERE bloodlineID=? AND gender=? ORDER BY decoID", bl, g),
+			eyebrows:  slotIDs("eyebrows", "SELECT eyebrowsID FROM chrBLEyebrows WHERE bloodlineID=? AND gender=? ORDER BY eyebrowsID", bl, g),
+			eyes:      slotIDs("eyes", "SELECT eyesID FROM chrBLEyes WHERE bloodlineID=? AND gender=? ORDER BY eyesID", bl, g),
+			hair:      slotIDs("hair", "SELECT hairID FROM chrBLHairs WHERE bloodlineID=? AND gender=? ORDER BY hairID", bl, g),
+			lipstick:  slotIDs("lipstick", "SELECT lipstickID FROM chrBLLipsticks WHERE bloodlineID=? AND gender=? ORDER BY lipstickID", bl, g),
+			makeup:    slotIDs("makeup", "SELECT makeupID FROM chrBLMakeups WHERE bloodlineID=? AND gender=? ORDER BY makeupID", bl, g),
+			skin:      slotIDs("skin", "SELECT skinID FROM chrBLSkins WHERE bloodlineID=? AND gender=? ORDER BY skinID", bl, g),
 		}
 		optCache[key] = opts
 		return opts
 	}
 
 	// Global options (not bloodline/gender specific).
-	backgrounds := queryIDs("SELECT backgroundID FROM chrBLBackgrounds ORDER BY backgroundID")
+	backgrounds := withoutNPCWithheld(-1, -1, "background", queryIDs("SELECT backgroundID FROM chrBLBackgrounds ORDER BY backgroundID"))
 	lights := queryIDs("SELECT lightID FROM chrBLLights ORDER BY lightID")
 
 	pickRand := func(ids []int64) int64 {

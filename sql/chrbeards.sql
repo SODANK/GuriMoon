@@ -29,7 +29,7 @@ CREATE TABLE `chrbeards` (
 
 LOCK TABLES `chrbeards` WRITE;
 /*!40000 ALTER TABLE `chrbeards` DISABLE KEYS */;
-INSERT INTO `chrbeards` VALUES (1,'1'),(2,'10'),(3,'11'),(4,'12'),(5,'13'),(6,'14'),(7,'15'),(8,'16'),(9,'17'),(10,'2'),(11,'22'),(12,'4'),(13,'7'),(14,'8'),(15,'9'),(16,'None'),(17,'18'),(18,'3'),(19,'5'),(20,'6'),(21,'Heavy black'),(22,'Musket'),(23,'Mustache'),(24,'19'),(25,'20'),(26,'21'),(27,'23'),(28,'24'),(29,'25'),(30,'Unnamed'),(31,'Unshaven'),(32,'Unshaven Moustache'),(33,'Dark Moustache'),(34,'Dark Long Moustache'),(35,'Shaven'),(36,'Moustache'),(37,'Grey Moustache');
+INSERT INTO `chrbeards` VALUES (1,'1'),(2,'10'),(3,'11'),(4,'12'),(5,'13'),(6,'14'),(7,'15'),(8,'16'),(9,'17'),(10,'2'),(11,'22'),(12,'4'),(13,'7'),(14,'8'),(15,'9'),(16,'None'),(17,'18'),(18,'3'),(19,'5'),(20,'6'),(21,'Heavy black'),(22,'Musket'),(23,'Mustache'),(24,'19'),(25,'20'),(26,'21'),(27,'23'),(28,'24'),(29,'25'),(30,'Unnamed'),(31,'Unshaven'),(32,'Unshaven Moustache'),(33,'Dark Moustache'),(34,'Dark Long Moustache'),(35,'Shaven'),(36,'Moustache'),(37,'Grey Moustache'),(38,'police');
 /*!40000 ALTER TABLE `chrbeards` ENABLE KEYS */;
 UNLOCK TABLES;
 

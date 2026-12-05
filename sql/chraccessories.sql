@@ -29,7 +29,7 @@ CREATE TABLE `chraccessories` (
 
 LOCK TABLES `chraccessories` WRITE;
 /*!40000 ALTER TABLE `chraccessories` DISABLE KEYS */;
-INSERT INTO `chraccessories` VALUES (1,'None'),(2,'None2'),(3,'Sunglasses black'),(4,'Sunglasses brown'),(5,'Sunglasses green'),(6,'Sunglasses shiny'),(7,'Bone pierce'),(8,'Iron pierce'),(9,'Necklace'),(10,'Necklace green emerald'),(11,'Red stone'),(12,'Cheekpins'),(13,'Metal pins'),(14,'Pindevil'),(15,'Transparent mask'),(16,'Sunglasses'),(17,'smooth mask'),(18,'mask'),(19,'Grey metal mask'),(20,'Goatee'),(21,'Desert Mask');
+INSERT INTO `chraccessories` VALUES (1,'None'),(2,'None2'),(3,'Sunglasses black'),(4,'Sunglasses brown'),(5,'Sunglasses green'),(6,'Sunglasses shiny'),(7,'Bone pierce'),(8,'Iron pierce'),(9,'Necklace'),(10,'Necklace green emerald'),(11,'Red stone'),(12,'Cheekpins'),(13,'Metal pins'),(14,'Pindevil'),(15,'Transparent mask'),(16,'Sunglasses'),(17,'smooth mask'),(18,'mask'),(19,'Grey metal mask'),(20,'Goatee'),(21,'Desert Mask'),(22,'implant01'),(23,'implant02'),(24,'implant03'),(25,'implant04'),(26,'implant05'),(27,'implant06'),(28,'implant07'),(29,'implant08'),(30,'implant09'),(31,'implant10'),(32,'implant11'),(33,'implant'),(34,'implant dark'),(35,'cyberimplant'),(36,'cyberimplant brushed bronze'),(37,'police');
 /*!40000 ALTER TABLE `chraccessories` ENABLE KEYS */;
 UNLOCK TABLES;
 

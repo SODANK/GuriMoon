@@ -2196,7 +2196,9 @@ func getNPCAppearance(ctx context.Context, db *sql.DB, charID int64) (marshal.Py
 		return makeRowset(appearanceCols, [][]marshal.PyRep{row}), nil
 	}
 
-	// pickOne queries a chrBL* table and deterministically picks one item.
+	// pickOne queries a chrBL* table and deterministically picks one item. Hidden options
+	// (db.IsWithheldFromNPCs) are dropped first, so linking them for players leaves NPC faces
+	// as they were. label is the column, whose name less "ID" is the option slot.
 	pickOne := func(label, query string, args ...interface{}) (sql.NullInt64, error) {
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -2214,6 +2216,7 @@ func getNPCAppearance(ctx context.Context, db *sql.DB, charID int64) (marshal.Py
 		if err := rows.Err(); err != nil {
 			return sql.NullInt64{}, err
 		}
+		ids = withoutNPCWithheld(bloodlineID, gender, strings.TrimSuffix(label, "ID"), ids)
 		if len(ids) == 0 {
 			log.Printf("[NPC-APPEARANCE]   %s: no options found", label)
 			return sql.NullInt64{}, nil

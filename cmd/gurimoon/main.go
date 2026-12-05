@@ -1452,6 +1452,16 @@ func main() {
 		log.Printf("MigrateIceReprocessing: seeded %d ice refine rows", n)
 	}
 
+	// Link the portrait options the client ships but the RMR dump never offered (officer uniforms,
+	// police sets, implants, police backdrops) and repoint two broken links (sql/chr*.sql carry
+	// the same rows). NPC faces never pick them (db.IsWithheldFromNPCs); rolebots skip a few
+	// (db.IsWithheldFromBots). One-shot, guarded by server_migrations.
+	if n, err := evedb.MigrateHiddenAppearanceOptions(context.Background(), sqldb); err != nil {
+		log.Printf("MigrateHiddenAppearanceOptions: %v (non-fatal)", err)
+	} else if n > 0 {
+		log.Printf("MigrateHiddenAppearanceOptions: %d rows changed", n)
+	}
+
 	// Ensure the jump-clone table exists.
 	if err := evedb.EnsureJumpCloneTables(context.Background(), sqldb); err != nil {
 		log.Fatalf("EnsureJumpCloneTables: %v", err)
