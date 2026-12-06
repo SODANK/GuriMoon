@@ -308,8 +308,17 @@ func ESPSetCorpAlliance(ctx context.Context, db *sql.DB, corpID, allianceID int6
 		}
 	}
 	if allianceID > 0 {
+		// JoinAlliance ends the corp's own wars; the wars on it move to the alliance, as at an
+		// in-game join.
 		if _, err := JoinAlliance(ctx, db, corpID, allianceID); err != nil {
 			return oldAlliance, err
+		}
+		adopted, err := AdoptCorpWars(ctx, db, corpID, allianceID)
+		if err != nil {
+			return oldAlliance, err
+		}
+		if len(adopted) > 0 && AllianceJoinWarsHook != nil {
+			AllianceJoinWarsHook(corpID, allianceID, nil, adopted)
 		}
 	}
 	return oldAlliance, nil

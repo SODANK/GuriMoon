@@ -452,6 +452,29 @@ func finishWarNow(ctx context.Context, sqldb *sql.DB, sessReg *esp.SessionRegist
 	if err != nil || !finished {
 		return
 	}
+	announceWarFinished(ctx, sqldb, sessReg, w, reason)
+}
+
+// announceJoinWars tells both parties about the wars an alliance join ended (the joining
+// corporation's own, evedb.EndCorpWarsOnJoin) or moved onto the alliance (evedb.AdoptCorpWars).
+// It is evedb.AllianceJoinWarsHook, and the war sweep calls it for the rows it heals.
+func announceJoinWars(ctx context.Context, sqldb *sql.DB, sessReg *esp.SessionRegistry,
+	corpID, allianceID int64, ended []evedb.War, adopted []evedb.WarAdoption) {
+	if len(ended) > 0 {
+		reason := fmt.Sprintf("%s has joined the alliance %s, and a corporation in an alliance "+
+			"fights only the wars its alliance declares",
+			ownerDisplayName(ctx, sqldb, corpID), ownerDisplayName(ctx, sqldb, allianceID))
+		for _, w := range ended {
+			announceWarFinished(ctx, sqldb, sessReg, w, reason)
+		}
+	}
+	announceWarAdoptions(ctx, sqldb, sessReg, adopted)
+	invalidateWarCache()
+}
+
+// announceWarFinished pushes timeFinished for a war already finished in the database
+// and mails both sides.
+func announceWarFinished(ctx context.Context, sqldb *sql.DB, sessReg *esp.SessionRegistry, w evedb.War, reason string) {
 	now := server.Win32TimeNow()
 	updated := w
 	updated.TimeFinished = sql.NullInt64{Int64: int64(now), Valid: true}
@@ -592,6 +615,28 @@ func sweepWars(sqldb *sql.DB, sessReg *esp.SessionRegistry) {
 	defer warSweepMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
+
+	// 0. A corporation inside an alliance holds no war of its own. JoinAlliance enforces it on
+	// every join; this ends or adopts what predates the rule or went around it (a direct row edit).
+	if pairs, err := evedb.AllianceMembersHoldingCorpWars(ctx, sqldb); err != nil {
+		log.Printf("war sweep alliance members: %v", err)
+	} else {
+		for _, p := range pairs {
+			ended, err := evedb.EndCorpWarsOnJoin(ctx, sqldb, p.CorporationID, p.AllianceID)
+			if err != nil {
+				log.Printf("war sweep: end wars of corp %d in alliance %d: %v", p.CorporationID, p.AllianceID, err)
+			}
+			adopted, err := evedb.AdoptCorpWars(ctx, sqldb, p.CorporationID, p.AllianceID)
+			if err != nil {
+				log.Printf("war sweep: adopt wars on corp %d into alliance %d: %v", p.CorporationID, p.AllianceID, err)
+			}
+			if len(ended) > 0 || len(adopted) > 0 {
+				log.Printf("war sweep: corp %d is in alliance %d — %d corp war(s) ended, %d moved to the alliance",
+					p.CorporationID, p.AllianceID, len(ended), len(adopted))
+				announceJoinWars(ctx, sqldb, sessReg, p.CorporationID, p.AllianceID, ended, adopted)
+			}
+		}
+	}
 
 	// 1. Retraction cool-downs.
 	if expired, err := evedb.ExpiredRetractedWars(ctx, sqldb); err == nil {

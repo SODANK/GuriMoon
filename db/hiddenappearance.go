@@ -65,6 +65,10 @@ var hiddenAppearance = []hiddenOption{
 	{"accessory", 34, "implant dark", [][2]int64{{blSebiestor, appFemale}}},
 	{"accessory", 35, "cyberimplant", [][2]int64{{blCivire, appMale}, {blSebiestor, appMale}}},
 	{"accessory", 36, "cyberimplant brushed bronze", [][2]int64{{blSebiestor, appMale}}},
+	// Civire females had no accessory rows, so the creator hid the slot. Linking "implant" made it a
+	// forced pick; the client's own Civire female "none" folder gives the slot its blank choice back.
+	// Listed here so NPC faces stay without an accessory, as before.
+	{"accessory", 1, "None", [][2]int64{{blCivire, appFemale}}},
 
 	// Caldari (Deteis male) officer and lieutenant uniforms. The misspellings are CCP's folder names.
 	{"costume", 284, "officer2", [][2]int64{{blDeteis, appMale}}},
@@ -217,7 +221,76 @@ func withoutNPCWithheld(bloodlineID, gender int64, slot string, ids []int64) []i
 // overrides wearing a broken option move to the working one. Runs once, guarded by server_migrations;
 // it refuses to run, changing nothing, if one of its IDs already holds a different name. Returns the
 // number of rows changed.
+//
+// Later additions to hiddenAppearance are linked by the v2 step, which re-inserts every link
+// (INSERT IGNORE, so links already present are untouched).
 func MigrateHiddenAppearanceOptions(ctx context.Context, db *sql.DB) (int64, error) {
+	n, err := migrateHiddenAppearanceV1(ctx, db)
+	if err != nil {
+		return n, err
+	}
+	n2, err := migrateHiddenAppearanceLinks(ctx, db, "hidden-appearance-options-v2")
+	return n + n2, err
+}
+
+// migrateHiddenAppearanceLinks inserts every hiddenAppearance link that is missing, once per
+// migration name. The master rows already exist: v1 inserted them, and IDs linked later (accessory
+// 1 "None") are stock rows.
+func migrateHiddenAppearanceLinks(ctx context.Context, db *sql.DB, migrationName string) (int64, error) {
+	var done int
+	_ = db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM server_migrations WHERE name = ?`, migrationName).Scan(&done)
+	if done > 0 {
+		return 0, nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("MigrateHiddenAppearanceOptions %s begin: %w", migrationName, err)
+	}
+	defer tx.Rollback()
+
+	var changed int64
+	for _, o := range hiddenAppearance {
+		t := appearanceSlotTables[o.Slot]
+		var have string
+		err := tx.QueryRowContext(ctx,
+			fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ?`, t.nameCol, t.master, t.idCol), o.ID).Scan(&have)
+		if err != nil || !strings.EqualFold(have, o.Name) {
+			return 0, fmt.Errorf("MigrateHiddenAppearanceOptions %s: %s %d is %q (%v), expected %q; nothing changed",
+				migrationName, t.master, o.ID, have, err, o.Name)
+		}
+		var q string
+		var args [][]any
+		if o.Links == nil {
+			q = fmt.Sprintf(`INSERT IGNORE INTO %s (%s, %s) VALUES (?, ?)`, t.bl, t.idCol, t.nameCol)
+			args = [][]any{{o.ID, o.Name}}
+		} else {
+			q = fmt.Sprintf(`INSERT IGNORE INTO %s (bloodlineID, gender, %s, npc) VALUES (?, ?, ?, 0)`, t.bl, t.idCol)
+			for _, l := range o.Links {
+				args = append(args, []any{l[0], l[1], o.ID})
+			}
+		}
+		for _, a := range args {
+			res, err := tx.ExecContext(ctx, q, a...)
+			if err != nil {
+				return 0, fmt.Errorf("MigrateHiddenAppearanceOptions %s link %s: %w", migrationName, o.Name, err)
+			}
+			n, _ := res.RowsAffected()
+			changed += n
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO server_migrations (name, applied) VALUES (?, ?)`,
+		migrationName, win32TimeNow()); err != nil {
+		return 0, fmt.Errorf("MigrateHiddenAppearanceOptions %s mark applied: %w", migrationName, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("MigrateHiddenAppearanceOptions %s commit: %w", migrationName, err)
+	}
+	return changed, nil
+}
+
+func migrateHiddenAppearanceV1(ctx context.Context, db *sql.DB) (int64, error) {
 	const migrationName = "hidden-appearance-options-v1"
 	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS server_migrations (

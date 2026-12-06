@@ -65,7 +65,9 @@ func TestWithheldTiers(t *testing.T) {
 		{blDeteis, appMale, "background", 82, true, true},       // police_amarr
 		{blBrutor, appMale, "background", 86, true, true},       // police_minmatar
 		{blGallente, appFemale, "background", 10, false, false}, // Darkmetal
-		{blAmarr, appMale, "accessory", 22, false, false},       // implant01 is Amarr female only
+		{blAmarr, appMale, "accessory", 22, false, false},
+		{blCivire, appFemale, "accessory", 1, true, false},
+		{blCivire, appMale, "accessory", 1, false, false}, // implant01 is Amarr female only
 	}
 	for _, c := range cases {
 		if got := IsWithheldFromNPCs(c.bl, c.g, c.slot, c.id); got != c.npcs {

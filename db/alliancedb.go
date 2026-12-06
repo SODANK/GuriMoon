@@ -262,7 +262,9 @@ func ListAllianceMembers(ctx context.Context, db *sql.DB, allianceID int64) ([]A
 	return out, rows.Err()
 }
 
-// JoinAlliance links a corporation to an alliance and gives it a member row.
+// JoinAlliance links a corporation to an alliance and gives it a member row, and ends the
+// corporation's own wars (EndCorpWarsOnJoin): every path into an alliance comes through here.
+// Wars declared against the corporation are the caller's to adopt (AdoptCorpWars).
 // Returns the alliance's executor after the join.
 func JoinAlliance(ctx context.Context, db *sql.DB, corpID, allianceID int64) (int64, error) {
 	if err := EnsureAllianceTables(ctx, db); err != nil {
@@ -280,6 +282,12 @@ func JoinAlliance(ctx context.Context, db *sql.DB, corpID, allianceID int64) (in
 		                        chosenExecutorID = 0`,
 		allianceID, corpID, win32TimeNow()); err != nil {
 		return 0, fmt.Errorf("JoinAlliance member row: %w", err)
+	}
+	// The corporation is in: its own wars end now, not at the next sweep.
+	if ended, err := EndCorpWarsOnJoin(ctx, db, corpID, allianceID); err != nil {
+		log.Printf("JoinAlliance corp %d -> %d: end wars: %v", corpID, allianceID, err)
+	} else if len(ended) > 0 && AllianceJoinWarsHook != nil {
+		AllianceJoinWarsHook(corpID, allianceID, ended, nil)
 	}
 	_ = ESPRecountAlliance(ctx, db, allianceID)
 	corpIdentityChanged(ctx, db, corpID)
@@ -703,7 +711,7 @@ type PromotedApplication struct {
 }
 
 // RejectedApplication is one acceptance the sweep turned into a rejection: the corporation
-// joined something else, or went to war as declarer or with that alliance, while it waited.
+// joined something else, or went to war with that alliance, while it waited.
 type RejectedApplication struct {
 	AllianceID    int64
 	CorporationID int64
@@ -752,8 +760,8 @@ func PromoteAcceptedApplications(ctx context.Context, db *sql.DB, delayHours flo
 			log.Printf("alliance application sweep: corp %d: %v", p.corpID, err)
 			continue
 		}
-		// The war gate is re-run at the join: a war declared during the wait would ride in or put
-		// the alliance at war with its own member.
+		// The war gate is re-run at the join: a war with the alliance begun during the wait would
+		// put the alliance at war with its own member. The corp's other wars end in JoinAlliance.
 		if currentAlliance != 0 || allianceJoinWarRefusal(ctx, db, p.corpID, p.allianceID) != nil {
 			if _, err := db.ExecContext(ctx,
 				`UPDATE allianceApplications SET state = ?, stateDateTime = ?

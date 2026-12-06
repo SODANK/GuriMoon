@@ -108,25 +108,15 @@ func AllianceNamesTaken(ctx context.Context, db *sql.DB, name, ticker string) er
 }
 
 // AllianceCreateRefusal is every gate on founding that does not depend on who is asking (the
-// CEO and not-already-allied checks stay with the caller): no war the corporation declared may
-// be in progress, and the name and ticker must be well formed and free. Run it before any fee
-// is charged. The war refusal uses the catalogue's key CanNotAdoptWarsAsCorpHasDesclaredWarsInProgress.
-// AdoptCorpWars carries defensive wars over.
+// CEO and not-already-allied checks stay with the caller): the name and ticker must be well
+// formed and free. Run it before any fee is charged. Wars the founder declared do not block it:
+// the join ends them (EndCorpWarsOnJoin), and AdoptCorpWars carries defensive wars over.
 func AllianceCreateRefusal(ctx context.Context, db *sql.DB, corpID int64, name, ticker string) error {
 	if err := AllianceNameRefusal(name); err != nil {
 		return err
 	}
 	if err := AllianceTickerRefusal(ticker); err != nil {
 		return err
-	}
-	if err := EnsureWarTables(ctx, db); err != nil {
-		return err
-	}
-	if n, err := CountActiveDeclaredWars(ctx, db, corpID); err != nil {
-		return err
-	} else if n > 0 {
-		return MsgErr("CanNotAdoptWarsAsCorpHasDesclaredWarsInProgress", nil,
-			"the corporation has declared wars still in progress")
 	}
 	return AllianceNamesTaken(ctx, db, name, ticker)
 }
@@ -200,17 +190,11 @@ func AllianceApplyRefusal(ctx context.Context, db *sql.DB, corpID, allianceID in
 }
 
 // allianceJoinWarRefusal is the war half of applying, re-run when an accepted application
-// becomes effective: a corporation with wars of its own declaring cannot join, and neither can
-// one at war with the alliance.
+// becomes effective: a corporation at war with the alliance cannot join it. Wars the
+// corporation declared on anyone else do not block it; the join ends them (EndCorpWarsOnJoin).
 func allianceJoinWarRefusal(ctx context.Context, db *sql.DB, corpID, allianceID int64) error {
 	if err := EnsureWarTables(ctx, db); err != nil {
 		return err
-	}
-	if n, err := CountActiveDeclaredWars(ctx, db, corpID); err != nil {
-		return err
-	} else if n > 0 {
-		return MsgErr("CantApplyToAllianceHaveDeclaredWars", nil,
-			"your corporation has declared wars still in progress")
 	}
 	if at, err := CorpAtWarWithAlliance(ctx, db, corpID, allianceID); err != nil {
 		return err
@@ -229,10 +213,94 @@ type WarAdoption struct {
 	New *War
 }
 
+// AllianceJoinWarsHook pushes the wars an alliance join ended (EndCorpWarsOnJoin) or moved
+// (AdoptCorpWars): OnWarChanged to both parties, the CONCORD letters, the war pair cache.
+// Package main installs it; nil in tests, where the rows still change.
+var AllianceJoinWarsHook func(corpID, allianceID int64, ended []War, adopted []WarAdoption)
+
+// EndCorpWarsOnJoin finishes, at once, every undecided war corpID declared and every war the
+// alliance it is joining, or a member of it, declared on corpID. A corporation inside an
+// alliance holds no war of its own: it fights the alliance's wars, which the executor declares.
+// JoinAlliance runs it on every path into an alliance (application, founding, the ESP panel).
+// Returns the wars as they stood before they ended.
+func EndCorpWarsOnJoin(ctx context.Context, db *sql.DB, corpID, allianceID int64) ([]War, error) {
+	if err := EnsureWarTables(ctx, db); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT warID, declaredByID, againstID, timeDeclared, timeFinished, retracted, mutual
+		  FROM wars
+		 WHERE timeFinished IS NULL
+		   AND (declaredByID = ?
+		     OR (againstID = ? AND (declaredByID = ?
+		          OR declaredByID IN (SELECT corporationID FROM corporation WHERE allianceID = ?))))
+		 ORDER BY warID`, corpID, corpID, allianceID, allianceID)
+	if err != nil {
+		return nil, fmt.Errorf("EndCorpWarsOnJoin: %w", err)
+	}
+	var wars []War
+	for rows.Next() {
+		w, err := scanWar(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		wars = append(wars, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []War
+	for _, w := range wars {
+		finished, err := FinishWar(ctx, db, w.WarID)
+		if err != nil {
+			return out, err
+		}
+		if finished {
+			out = append(out, w)
+		}
+	}
+	return out, nil
+}
+
+// AllianceMemberWarPair is a corporation inside an alliance that still holds a corporation-level
+// war, from before the join rule or from a write that went around JoinAlliance.
+type AllianceMemberWarPair struct {
+	CorporationID, AllianceID int64
+}
+
+// AllianceMembersHoldingCorpWars lists every corporation in an alliance that is party to an
+// undecided war as a corporation, so the war sweep can end or adopt those wars as a join would.
+func AllianceMembersHoldingCorpWars(ctx context.Context, db *sql.DB) ([]AllianceMemberWarPair, error) {
+	if err := EnsureWarTables(ctx, db); err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT DISTINCT c.corporationID, c.allianceID
+		  FROM wars w
+		  JOIN corporation c ON c.corporationID IN (w.declaredByID, w.againstID)
+		 WHERE w.timeFinished IS NULL AND c.allianceID > 0
+		 ORDER BY c.corporationID`)
+	if err != nil {
+		return nil, fmt.Errorf("AllianceMembersHoldingCorpWars: %w", err)
+	}
+	defer rows.Close()
+	var out []AllianceMemberWarPair
+	for rows.Next() {
+		var p AllianceMemberWarPair
+		if err := rows.Scan(&p.CorporationID, &p.AllianceID); err != nil {
+			return nil, fmt.Errorf("AllianceMembersHoldingCorpWars scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // AdoptCorpWars retargets every undecided war declared against corpID onto the alliance it has
 // just joined or founded, in place, so warID, arming time and bill schedule carry on. Wars the
-// corporation declared itself are not adopted; the callers refuse the join while any is open.
-// See docs/db-10-notes.md#alliance-war-adoption.
+// corporation declared itself are not adopted; JoinAlliance has already ended them
+// (EndCorpWarsOnJoin). See docs/db-10-notes.md#alliance-war-adoption.
 func AdoptCorpWars(ctx context.Context, db *sql.DB, corpID, allianceID int64) ([]WarAdoption, error) {
 	if err := EnsureWarTables(ctx, db); err != nil {
 		return nil, err

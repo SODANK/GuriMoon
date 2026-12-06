@@ -3061,8 +3061,16 @@ func main() {
 		return true
 	})
 
-	// War lifecycle (retraction cool-downs, weekly bills, unpaid-bill enforcement) and the
-	// recurring non-war bills (alliance maintenance, office rent).
+	// Joining an alliance ends the corporation's own wars and moves the wars on it to the
+	// alliance (evedb.JoinAlliance, evedb.ESPSetCorpAlliance); this pushes and mails them.
+	evedb.AllianceJoinWarsHook = func(corpID, allianceID int64, ended []evedb.War, adopted []evedb.WarAdoption) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		announceJoinWars(ctx, sqldb, sessReg, corpID, allianceID, ended, adopted)
+	}
+
+	// War lifecycle (alliance members' leftover corp wars, retraction cool-downs, weekly bills,
+	// unpaid-bill enforcement) and the recurring non-war bills (alliance maintenance, office rent).
 	tickMgr.RegisterPeriodic("war-sweep", 600, func(uint64) bool {
 		sweepWars(sqldb, sessReg)
 		return true
@@ -11960,7 +11968,7 @@ func handleBoundCreateAlliance(c *evenet.Conn, addr string, cs *server.CallStrea
 	if currentAlliance != 0 {
 		return clientMsgErr(c, pkt, accountID, "AllianceCreateFailCorpInAlliance", nil)
 	}
-	// Declared wars, name and ticker (db/alliancerules.go) are checked before the fee,
+	// Name and ticker (db/alliancerules.go) are checked before the fee,
 	// so a refusal costs no charge and refund.
 	if err := evedb.AllianceCreateRefusal(ctx, sqldb, corpID, allianceName, shortName); err != nil {
 		log.Printf("[%s] bound.CreateAlliance %q [%s]: %v", addr, allianceName, shortName, err)
@@ -12007,7 +12015,7 @@ func handleBoundCreateAlliance(c *evenet.Conn, addr string, cs *server.CallStrea
 	pushAllianceSession(sessReg, corpID, 0, allianceID)
 
 	// Wars declared against the founder move to the new alliance, as at any
-	// other join; the corp's own declared wars were refused above.
+	// other join; the corp's own declared wars ended in the join (evedb.JoinAlliance).
 	if adopted, err := evedb.AdoptCorpWars(ctx, sqldb, corpID, allianceID); err != nil {
 		log.Printf("[%s] bound.CreateAlliance: adopt wars: %v", addr, err)
 	} else {
