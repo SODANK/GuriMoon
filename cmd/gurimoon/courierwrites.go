@@ -49,6 +49,11 @@ func createCourierMission(ctx context.Context, addr string, c *evenet.Conn, pkt 
 
 	// Read kwargs.
 	reward := dictFloat(cs.ArgDict, "reward")
+	// A contract made out to a character or corporation is private to it (0 = public).
+	assignedTo := dictInt(cs.ArgDict, "assignedTo")
+	if assignedTo == 0 && len(args.Items) > 4 {
+		assignedTo = repToInt(args.Items[4]) // sent positionally
+	}
 	expiryFileTime := dictInt(cs.ArgDict, "expiryDate")
 
 	// Convert Win32 FILETIME → days from now (clamped 1–30).
@@ -196,6 +201,7 @@ func createCourierMission(ctx context.Context, addr string, c *evenet.Conn, pkt 
 		missionID, err = evedb.InsertCourierMission(ctx, tx, evedb.CourierCreateParams{
 			IssuerID:            charID,
 			IssuerCorpID:        corpID,
+			AssigneeID:          assignedTo,
 			PickupStationID:     stationID,
 			DropStationID:       dropStationID,
 			Reward:              reward,
@@ -549,7 +555,8 @@ func buildAvailableCourierMissions(ctx context.Context, addr string, sqldb *sql.
 		fStationID = repToInt(filterArgs.Items[4])
 	}
 
-	listings, err := evedb.ListAvailableCouriersFiltered(ctx, sqldb,
+	viewerCorpID, _ := evedb.GetCharCorpID(ctx, sqldb, charID)
+	listings, err := evedb.ListAvailableCouriersFiltered(ctx, sqldb, charID, viewerCorpID,
 		maxVolume, maxCollateral, fRegionID, fSolsysID, fStationID)
 	if err != nil {
 		log.Printf("[%s] GetAvailableCourierMissions: %v", addr, err)

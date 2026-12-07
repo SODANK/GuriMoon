@@ -398,7 +398,7 @@ go run ./cmd/audiorestore -apply
 Undo the sounds by deleting the `res\Sound` folder it made inside the client.
 
 The small UI fixes (asteroid lock bracket, Ctrl+click lock spinner in space,
-jukebox tracks, info-window menus, S&I blueprint lists, bounty portraits, small ships staying visible when zoomed out) are sent by the server when you log in,
+jukebox tracks, info-window menus, S&I blueprint lists, bounty portraits, small ships staying visible when zoomed out, held or dragged clicks no longer counting toward a double click) are sent by the server when you log in,
 so they need nothing installed. If you installed client patches with an older
 version of this repo, remove them with `go run ./cmd/clientpatch -apply`.
 

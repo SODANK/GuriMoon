@@ -53,6 +53,9 @@ type CourierListing struct {
 	DateIssued      int64 // unix
 	DateExpires     int64 // unix
 	Description     string
+	// AssigneeID is the character or corporation the contract was made out to, 0 for a public one.
+	AssigneeID   int64
+	IssuerCorpID int64
 }
 
 // CourierRow is one courier contract (issued or accepted) for GetMyCourierContracts.
@@ -94,6 +97,8 @@ type ManifestItem struct {
 type CourierCreateParams struct {
 	IssuerID        int64
 	IssuerCorpID    int64
+	// AssigneeID makes the contract private to one character or corporation (0 = public).
+	AssigneeID      int64
 	PickupStationID int64
 	DropStationID   int64
 	Reward          float64
@@ -258,6 +263,10 @@ func InsertCourierMission(ctx context.Context, tx *sql.Tx, p CourierCreateParams
 	}
 
 	const kind = 1 // courier
+	var assignee any
+	if p.AssigneeID != 0 {
+		assignee = p.AssigneeID
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO couriermissions
@@ -265,14 +274,14 @@ func InsertCourierMission(ctx context.Context, tx *sql.Tx, p CourierCreateParams
 			 dateIssued, dateExpires, pickupStationID, dropStationID, volume,
 			 pickupSolarSystemID, pickupRegionID, dropSolarSystemID, dropRegionID,
 			 collateral, rewardEscrow, listingFee, crateContainerID,
-			 issuerCorpID, issuerIsBot)
-		VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 issuerCorpID, issuerIsBot, assigneeID)
+		VALUES (?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		kind, CourierStatePosted, p.Description, p.IssuerID, p.Reward,
 		now, expires, p.PickupStationID, p.DropStationID, p.Volume,
 		p.PickupSolarSystemID, p.PickupRegionID,
 		p.DropSolarSystemID, p.DropRegionID,
 		p.Collateral, p.Reward, p.ListingFee, p.ContainerID,
-		p.IssuerCorpID, isBot)
+		p.IssuerCorpID, isBot, assignee)
 	if err != nil {
 		return 0, fmt.Errorf("InsertCourierMission: %w", err)
 	}
@@ -299,12 +308,12 @@ func AcceptCourierMissionDB(ctx context.Context, db *sql.DB,
 
 	// Lock the row and verify state.
 	var state int
-	var issuerID, pickupStationID int64
+	var issuerID, pickupStationID, assigneeID int64
 	var collateral float64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT state, issuerID, pickupStationID, collateral
+		SELECT state, issuerID, pickupStationID, collateral, COALESCE(assigneeID, 0)
 		FROM couriermissions WHERE missionID = ? FOR UPDATE`,
-		missionID).Scan(&state, &issuerID, &pickupStationID, &collateral); err != nil {
+		missionID).Scan(&state, &issuerID, &pickupStationID, &collateral, &assigneeID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("courier contract %d not found", missionID)
 		}
@@ -315,6 +324,9 @@ func AcceptCourierMissionDB(ctx context.Context, db *sql.DB,
 	}
 	if issuerID == acceptorID {
 		return 0, fmt.Errorf("cannot accept your own courier contract")
+	}
+	if !CourierVisibleTo(assigneeID, acceptorID, acceptorCorpID) {
+		return 0, fmt.Errorf("courier contract %d is made out to someone else", missionID)
 	}
 
 	// Verify wallet.
@@ -872,7 +884,8 @@ func ListAvailableCouriers(ctx context.Context, db *sql.DB, stationID int64) ([]
 func ListAllAvailableCouriers(ctx context.Context, db *sql.DB) ([]CourierListing, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT missionID, issuerID, pickupStationID, dropStationID,
-		       totalReward, collateral, volume, dateIssued, dateExpires, description
+		       totalReward, collateral, volume, dateIssued, dateExpires, description,
+		       COALESCE(assigneeID, 0), COALESCE(issuerCorpID, 0)
 		FROM couriermissions
 		WHERE state = ? AND kind = 1 AND dateExpires > ?`,
 		CourierStatePosted, time.Now().Unix())
@@ -886,7 +899,7 @@ func ListAllAvailableCouriers(ctx context.Context, db *sql.DB) ([]CourierListing
 		var l CourierListing
 		if err := rows.Scan(&l.MissionID, &l.IssuerID, &l.PickupStationID,
 			&l.DropStationID, &l.TotalReward, &l.Collateral, &l.Volume,
-			&l.DateIssued, &l.DateExpires, &l.Description); err != nil {
+			&l.DateIssued, &l.DateExpires, &l.Description, &l.AssigneeID, &l.IssuerCorpID); err != nil {
 			return nil, fmt.Errorf("ListAllAvailableCouriers scan: %w", err)
 		}
 		out = append(out, l)
@@ -896,15 +909,18 @@ func ListAllAvailableCouriers(ctx context.Context, db *sql.DB) ([]CourierListing
 
 // ListAvailableCouriersFiltered lists available courier contracts matching the
 // client's browse filters. The client sends all five; zero/nil means unfiltered
-// on that axis.
-func ListAvailableCouriersFiltered(ctx context.Context, db *sql.DB,
+// on that axis. A contract made out to someone is listed only to that character
+// or a member of that corporation.
+func ListAvailableCouriersFiltered(ctx context.Context, db *sql.DB, viewerCharID, viewerCorpID int64,
 	maxVolume, maxCollateral float64, regionID, solsysID, stationID int64) ([]CourierListing, error) {
 
 	q := `SELECT missionID, issuerID, pickupStationID, dropStationID,
-	             totalReward, collateral, volume, dateIssued, dateExpires, description
+	             totalReward, collateral, volume, dateIssued, dateExpires, description,
+	             COALESCE(assigneeID, 0), COALESCE(issuerCorpID, 0)
 	      FROM couriermissions
-	      WHERE state = ? AND kind = 1 AND dateExpires > ?`
-	args := []any{CourierStatePosted, time.Now().Unix()}
+	      WHERE state = ? AND kind = 1 AND dateExpires > ?
+	        AND (assigneeID IS NULL OR assigneeID = 0 OR assigneeID = ? OR assigneeID = ?)`
+	args := []any{CourierStatePosted, time.Now().Unix(), viewerCharID, viewerCorpID}
 
 	if stationID > 0 {
 		q += ` AND pickupStationID = ?`
@@ -936,12 +952,18 @@ func ListAvailableCouriersFiltered(ctx context.Context, db *sql.DB,
 		var l CourierListing
 		if err := rows.Scan(&l.MissionID, &l.IssuerID, &l.PickupStationID,
 			&l.DropStationID, &l.TotalReward, &l.Collateral, &l.Volume,
-			&l.DateIssued, &l.DateExpires, &l.Description); err != nil {
+			&l.DateIssued, &l.DateExpires, &l.Description, &l.AssigneeID, &l.IssuerCorpID); err != nil {
 			return nil, fmt.Errorf("ListAvailableCouriersFiltered scan: %w", err)
 		}
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// CourierVisibleTo reports whether a contract made out to assigneeID (0 = public) may be seen and
+// taken by a character of a corporation. Pure.
+func CourierVisibleTo(assigneeID, charID, corpID int64) bool {
+	return assigneeID == 0 || assigneeID == charID || (corpID != 0 && assigneeID == corpID)
 }
 
 // GetCourierContainerID returns the crateContainerID for a courier mission.
