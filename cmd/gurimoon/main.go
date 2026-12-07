@@ -9640,7 +9640,7 @@ func handleBoundCall(cc *callCtx) error {
 
 	case "GetSharesByShareholder":
 		// Arg 0 is the corpShares flag: 0 = held by the session character,
-		// 1 = held by the session corp.
+		// 1 = held by the session corp. The corp wallet sends it as a bool (True).
 		shareholderID := charID
 		if flag := boundArgInt(cs, 0); flag != 0 {
 			shareholderID = boundCharCorpID(charID, sqldb)
@@ -13681,8 +13681,15 @@ func boundArgInt(cs *server.CallStream, idx int) int64 {
 	if idx >= len(cs.ArgTuple.Items) {
 		return 0
 	}
-	if v, ok := cs.ArgTuple.Items[idx].(marshal.PyInt); ok {
+	switch v := cs.ArgTuple.Items[idx].(type) {
+	case marshal.PyInt:
 		return int64(v.Value)
+	case marshal.PyBool:
+		// Flag arguments often arrive as Python bools, e.g. wallet.py passes
+		// isCorpWallet = (args == 'corpwallet') to GetSharesByShareholder.
+		if v.Value {
+			return 1
+		}
 	}
 	return 0
 }

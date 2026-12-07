@@ -380,21 +380,12 @@ func handlePlaceCharOrder(ctx context.Context, c *evenet.Conn, addr string, cs *
 	// A sell empties the seller's hangar stacks and returns the unsold remainder;
 	// the client must be told or it refuses the next sell with "0 units available".
 	sendHangarDeltas(c, addr, accountID, outcome.HangarDeltas)
-	for _, fill := range outcome.Fills {
-		// Tell whichever side gained the goods; a merge into an existing stack is a quantity change.
-		if bid {
+	// A buy lands goods in the caller's hangar. Everything the counterparties are told
+	// (their goods, order windows, wallet) goes out from evedb.MarketCounterpartyHook,
+	// which NotifyCounterparties serves for every caller, bots included.
+	if bid {
+		for _, fill := range outcome.Fills {
 			sendHangarDeltas(c, addr, accountID, fill.ItemDeltas)
-		} else {
-			notifyHangarDeltas(sessReg, fill.CounterpartyID, fill.ItemDeltas)
-		}
-		// Refresh the counterparty's own-orders view and wallet.
-		if !fill.IsNPCOrder {
-			notifyOwnOrderChanged(sessReg, fill.CounterpartyID, "Fulfilled", typeID)
-			// OnOwnOrderChanged carries no balance, so the neocom balance needs OnAccountChange.
-			if fill.CounterpartyBalanceChanged {
-				server.NotifyCashBalance(sessReg, fill.CounterpartyID,
-					fill.CounterpartyWalletOwnerID, fill.CounterpartyBalance)
-			}
 		}
 	}
 	// Refresh the caller's own market windows.
@@ -502,6 +493,31 @@ func sendBalanceUpdate(c *evenet.Conn, addr string, accountID, charID int64, new
 	}}
 	if err := server.SendNotification(c, accountID, "OnAccountChange", "clientID", notifyArgs); err != nil {
 		log.Printf("[%s] OnAccountChange notification: %v", addr, err)
+	}
+}
+
+// NotifyCounterparties tells the owners of the resting orders a trade filled, if they
+// are online: the goods a buyer received (bid false: the caller sold into their bids),
+// their own-orders window, and their wallet. OnOwnOrderChanged carries no balance and
+// the neocom wealth advances only on OnAccountChange, so the balance is pushed too.
+// Installed as evedb.MarketCounterpartyHook, it runs for every PlaceBuyOrder /
+// PlaceSellOrder caller, including rolebots trading with players.
+func NotifyCounterparties(sessReg *esp.SessionRegistry, bid bool, typeID int64, fills []evedb.MarketFill) {
+	if sessReg == nil {
+		return
+	}
+	for _, fill := range fills {
+		if fill.IsNPCOrder {
+			continue
+		}
+		if !bid {
+			notifyHangarDeltas(sessReg, fill.CounterpartyID, fill.ItemDeltas)
+		}
+		notifyOwnOrderChanged(sessReg, fill.CounterpartyID, "Fulfilled", typeID)
+		if fill.CounterpartyBalanceChanged {
+			server.NotifyCashBalance(sessReg, fill.CounterpartyID,
+				fill.CounterpartyWalletOwnerID, fill.CounterpartyBalance)
+		}
 	}
 }
 

@@ -656,9 +656,26 @@ func adjustAccount(ctx context.Context, tx *sql.Tx, a MarketAccount, delta float
 // sell orders (price ≤ bid price, within orderRange of stationID), then, if
 // quantity remains and duration > 0, escrows a resting bid.
 func PlaceBuyOrder(ctx context.Context, db *sql.DB, charID, stationID, typeID int64, price float64, quantity, orderRange, minVolume, duration int64, useCorp bool) (*PlaceOrderOutcome, error) {
-	return retryOutcome(ctx, func() (*PlaceOrderOutcome, error) {
+	out, err := retryOutcome(ctx, func() (*PlaceOrderOutcome, error) {
 		return placeBuyOrderOnce(ctx, db, charID, stationID, typeID, price, quantity, orderRange, minVolume, duration, useCorp)
 	})
+	fireCounterpartyHook(true, typeID, out, err)
+	return out, err
+}
+
+// MarketCounterpartyHook, when set, is told of every committed trade's fills so the
+// resting orders' owners can be pushed their wallet, hangar and order changes. It runs
+// for every caller of PlaceBuyOrder / PlaceSellOrder, the marketProxy service and the
+// rolebots alike: the owner of a resting order is never the caller, and a trade made by
+// a bot would otherwise leave a player's neocom balance stale until relog.
+// bid is the caller's side: true when the caller bought from resting asks.
+var MarketCounterpartyHook func(bid bool, typeID int64, fills []MarketFill)
+
+func fireCounterpartyHook(bid bool, typeID int64, out *PlaceOrderOutcome, err error) {
+	if err != nil || out == nil || len(out.Fills) == 0 || MarketCounterpartyHook == nil {
+		return
+	}
+	MarketCounterpartyHook(bid, typeID, out.Fills)
 }
 
 // placeBuyOrderOnce is one attempt at PlaceBuyOrder; retryOutcome reruns it on a
@@ -1115,6 +1132,7 @@ func PlaceSellOrder(ctx context.Context, db *sql.DB, charID, stationID, typeID, 
 	out, err := retryOutcome(ctx, func() (*PlaceOrderOutcome, error) {
 		return placeSellOrderOnce(ctx, db, charID, stationID, typeID, itemID, price, quantity, orderRange, minVolume, duration, useCorp)
 	})
+	fireCounterpartyHook(false, typeID, out, err)
 	if err == nil && out != nil && len(out.Fills) > 0 && WorldEventsWanted() {
 		emitSellFills(ctx, db, charID, typeID, out.Fills)
 	}
