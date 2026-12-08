@@ -127,6 +127,10 @@ func EnsureCorpWriteTables(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("EnsureCorpWriteTables alter: %w", err)
 		}
 	}
+	if err := execIgnoreDupCol(ctx, db,
+		"ALTER TABLE crpVoteCases ADD COLUMN autoTried TINYINT NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("EnsureCorpWriteTables votes: %w", err)
+	}
 	// The stock schema caps division names at VARCHAR(11); the client allows longer, so widen.
 	// Probed first: seven MODIFYs on corporation ran on every boot.
 	for i := 1; i <= 7; i++ {
@@ -795,10 +799,12 @@ func WinningOption(ctx context.Context, db *sql.DB, voteCaseID int64) (optionID 
 	return optionID, param, p1, p2, err == nil
 }
 
+// sanctionedActionLifetime is 30 days in Win32 ticks.
+const sanctionedActionLifetime = int64(30 * 24 * 3600 * 10000000)
+
 // GetCorpSanctionedActionRows lists a corp's sanctioned actions. A passed vote can be
 // implemented for 30 days after voting closes.
 func GetCorpSanctionedActionRows(ctx context.Context, db *sql.DB, corpID int64, now int64) ([]SanctionedAction, error) {
-	const thirtyDays = int64(30 * 24 * 3600 * 10000000)
 	rows, err := db.QueryContext(ctx, `
 		SELECT voteCaseID, voteType, inEffect, actedUpon, endDateTime, timeActedUpon, timeRescended
 		FROM crpVoteCases
@@ -821,7 +827,7 @@ func GetCorpSanctionedActionRows(ctx context.Context, db *sql.DB, corpID int64, 
 			continue // the "no" side won, or no votes: nothing to sanction
 		}
 		a.OptionID, a.Parameter, a.Parameter1, a.Parameter2 = optID, param, p1, p2
-		a.Expires = end + thirtyDays
+		a.Expires = end + sanctionedActionLifetime
 		out = append(out, a)
 	}
 	return out, nil
@@ -832,14 +838,23 @@ func GetCorpSanctionedActionRows(ctx context.Context, db *sql.DB, corpID int64, 
 func SanctionedActionsRep(actions []SanctionedAction) marshal.PyRep {
 	var out [][]marshal.PyRep
 	for _, a := range actions {
-		out = append(out, []marshal.PyRep{
-			intRep(a.VoteCaseID), intRep(a.VoteType), intRep(a.InEffect), intRep(a.ActedUpon),
-			intRep(a.Expires), intRep(a.TimeActedUpon), intRep(a.TimeResc),
-			nullIntRep(a.Parameter), nullIntRep(a.Parameter1), nullIntRep(a.Parameter2),
-			intRep(a.OptionID),
-		})
+		out = append(out, a.values())
 	}
 	return makeRowset(sanctionedActionCols, out)
+}
+
+func (a SanctionedAction) values() []marshal.PyRep {
+	return []marshal.PyRep{
+		intRep(a.VoteCaseID), intRep(a.VoteType), intRep(a.InEffect), intRep(a.ActedUpon),
+		intRep(a.Expires), intRep(a.TimeActedUpon), intRep(a.TimeResc),
+		nullIntRep(a.Parameter), nullIntRep(a.Parameter1), nullIntRep(a.Parameter2),
+		intRep(a.OptionID),
+	}
+}
+
+// Columns returns the row as parallel names and values, for OnSanctionedActionChanged.
+func (a SanctionedAction) Columns() ([]string, []marshal.PyRep) {
+	return sanctionedActionCols, a.values()
 }
 
 // GetVoteCaseInfo fetches what sanctioned-action execution needs.

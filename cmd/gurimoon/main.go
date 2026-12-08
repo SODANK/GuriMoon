@@ -3026,6 +3026,9 @@ func main() {
 	// 24 hours); the join happens in this sweep.
 	startAllianceApplicationSweep(tickMgr, sqldb, sessReg)
 
+	// Votes that ran out their clock are applied here.
+	startCorpVoteSweep(tickMgr, sqldb, sessReg)
+
 	// Gang boost sweep: catches docking, cross-system warps and pod changes, which have
 	// no event hook (gangboost.go).
 	startGangBoostSweep(tickMgr)

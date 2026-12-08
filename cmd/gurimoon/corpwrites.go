@@ -912,6 +912,7 @@ func handleCorpRegistryWrite(c *evenet.Conn, addr string, cs *server.CallStream,
 		retallyShareVotes(ctx, sqldb, sessReg, w.CorpID)
 		log.Printf("[%s] → corpRegistry.InsertVote corp=%d case=%d char=%d option=%d weight=%d",
 			addr, w.CorpID, *caseP, charID, *optP, evedb.ShareVoteWeight(ctx, sqldb, charID, w.CorpID))
+		closeVoteIfComplete(ctx, sqldb, sessReg, w, *caseP, charID, corpID)
 		return done()
 
 	case "MoveCompanyShares", "MovePrivateShares":
@@ -985,81 +986,10 @@ func handleCorpRegistryWrite(c *evenet.Conn, addr string, cs *server.CallStream,
 			w.End > int64(server.Win32TimeNow()) {
 			return corpUserErr(c, pkt, accountID, "Voting on that case has not closed yet.")
 		}
-		optID, param, p1, p2, ok := evedb.WinningOption(ctx, sqldb, *caseP)
-		if !ok || !param.Valid || param.Int64 == 0 {
-			return corpUserErr(c, pkt, accountID, "The vote did not pass.")
+		if err := implementSanctionedAction(ctx, sqldb, sessReg, corpID, *caseP); err != nil {
+			return refuseErr(c, pkt, accountID, err)
 		}
-		_ = p1
-		switch voteType {
-		case evedb.VoteWar:
-			// The winning option's parameter is the target ownerID. This is the only way a lone corporation
-			// declares war; declareWar refuses an allied corporation, so a stale war vote dies here.
-			war, werr := declareWar(ctx, sqldb, sessReg, corpID, corpID, param.Int64, false)
-			if werr != nil {
-				return refuseErr(c, pkt, accountID, werr)
-			}
-			log.Printf("[%s] → vote-sanctioned war: corp=%d against=%d war=%d", addr, corpID, param.Int64, war.WarID)
-		case evedb.VoteShares:
-			// The new shares land in the treasury, where management can
-			// hand them out through the corp wallet's voucher.
-			issue, ierr := evedb.IssueCorpShares(ctx, sqldb, corpID, param.Int64)
-			if ierr != nil {
-				log.Printf("[%s] vote-sanctioned share issue corp=%d: %v", addr, corpID, ierr)
-				return corpUserErr(c, pkt, accountID, "Share creation failed.")
-			}
-			announceShareChange(ctx, sqldb, sessReg, corpID,
-				[]evedb.ShareDelta{{HolderID: corpID, Old: issue.OldTreasury, New: issue.NewTreasury}},
-				issue.OldTotal, issue.NewTotal)
-		case evedb.VoteKickMember:
-			target := param.Int64
-			if isCorpCEO(ctx, sqldb, corpID, target) {
-				return corpUserErr(c, pkt, accountID, "The CEO cannot be expelled.")
-			}
-			conn, _ := charConnLookup(target)
-			if kickToNPCCorp(ctx, sqldb, sessReg, target, corpID, conn) == 0 {
-				return corpUserErr(c, pkt, accountID, "Expulsion failed.")
-			}
-		case evedb.VoteItemLockdown:
-			// The option is [title, itemID, typeID, stationID]; the item is re-checked because thirty days
-			// can pass between the vote and its implementation.
-			loc := int64(0)
-			if p2.Valid {
-				loc = p2.Int64
-			}
-			li, refusal, err := evedb.LockItem(ctx, sqldb, corpID, param.Int64, loc)
-			if err != nil {
-				log.Printf("[%s] vote-sanctioned lockdown corp=%d item=%d: %v", addr, corpID, param.Int64, err)
-				return corpUserErr(c, pkt, accountID, "Lockdown failed.")
-			}
-			if refusal != "" {
-				return clientMsgErr(c, pkt, accountID, refusal, nil)
-			}
-			pushLockedItemChange(sessReg, li, true)
-		case evedb.VoteItemUnlock:
-			li, refusal, err := evedb.UnlockItem(ctx, sqldb, corpID, param.Int64)
-			if err != nil {
-				log.Printf("[%s] vote-sanctioned unlock corp=%d item=%d: %v", addr, corpID, param.Int64, err)
-				return corpUserErr(c, pkt, accountID, "Unlock failed.")
-			}
-			if refusal != "" {
-				return clientMsgErr(c, pkt, accountID, refusal, nil)
-			}
-			pushLockedItemChange(sessReg, li, false)
-		default:
-			return corpUserErr(c, pkt, accountID, "That sanctioned action type is not supported on this server yet.")
-		}
-		now := int64(server.Win32TimeNow())
-		_ = evedb.MarkSanctionedActionDone(ctx, sqldb, *caseP, now)
-		notifyCorp(sessReg, corpID, "OnSanctionedActionChanged", marshal.PyTuple{Items: []marshal.PyRep{
-			marshal.PyInt{Value: uint64(corpID)},
-			marshal.PyInt{Value: uint64(*caseP)},
-			marshal.PyDict{Items: []marshal.DictEntry{
-				chg("inEffect", marshal.PyInt{Value: 0}, marshal.PyInt{Value: 1}),
-				chg("actedUpon", marshal.PyInt{Value: 0}, marshal.PyInt{Value: 1}),
-				chg("timeActedUpon", marshal.PyInt{Value: 0}, marshal.PyInt{Value: uint64(now)}),
-			}},
-		}})
-		log.Printf("[%s] → corpRegistry.UpdateSanctionedAction case=%d type=%d option=%d", addr, *caseP, voteType, optID)
+		log.Printf("[%s] → corpRegistry.UpdateSanctionedAction case=%d type=%d", addr, *caseP, voteType)
 		return done()
 
 	case "UpdateApplicationOffer":
