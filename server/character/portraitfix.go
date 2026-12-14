@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	evedb "gurimoon/db"
-	"gurimoon/marshal"
-	evenet "gurimoon/net"
 	"gurimoon/server"
 )
 
@@ -71,31 +69,28 @@ def _ecPortraitFix(ids, version):
     f.close()
 `
 
-// pushPortraitFix sends the client the portrait render fix as OnRemoteExecute. It runs before
-// the character list answer so the selection screen already draws with it. server_settings
+// portraitFixItems is the portrait render fix for server.SendRemoteExecute, sent before the
+// character list answer so the selection screen already draws with it. server_settings
 // portraits.clientFix = 0 turns it off.
-func pushPortraitFix(ctx context.Context, c *evenet.Conn, addr string, accountID int64, sqldb *sql.DB) {
+func portraitFixItems(ctx context.Context, addr string, sqldb *sql.DB) []server.RemoteExec {
 	if v, ok := evedb.CachedSetting("portraits.clientFix"); ok && strings.TrimSpace(v) == "0" {
-		return
+		return nil
 	}
 	ids, err := portraitFixPilots(ctx, sqldb)
 	if err != nil {
 		log.Printf("[%s] portrait fix: %v", addr, err)
-		return
+		return nil
 	}
-	if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", portraitFixArgs(ids)); err != nil {
-		log.Printf("[%s] portrait fix: %v", addr, err)
-	}
+	return []server.RemoteExec{{Label: "portraitfix", Code: portraitFixCode(ids)}}
 }
 
-// portraitFixArgs is OnRemoteExecute's argument tuple: the source plus a call with the pilot list.
-func portraitFixArgs(ids []int64) marshal.PyTuple {
+// portraitFixCode is the source plus a call with the pilot list.
+func portraitFixCode(ids []int64) string {
 	idStrs := make([]string, len(ids))
 	for i, id := range ids {
 		idStrs[i] = strconv.FormatInt(id, 10)
 	}
-	code := portraitFixSource + "_ecPortraitFix([" + strings.Join(idStrs, ",") + "], '" + portraitFixVersion + "')\n"
-	return marshal.PyTuple{Items: []marshal.PyRep{marshal.PyString{Value: code}}}
+	return portraitFixSource + "_ecPortraitFix([" + strings.Join(idStrs, ",") + "], " + server.PyStringLiteral(portraitFixVersion) + ")\n"
 }
 
 // portraitFixPilots lists the pilots whose cached portraits the client deletes once.

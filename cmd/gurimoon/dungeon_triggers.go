@@ -190,11 +190,11 @@ func runDungeonTriggerAction(c *evenet.Conn, accountID int64, ds *destinyConn, t
 		return server.SendNotification(c, accountID, "OnRemoteMessage", "clientID", args)
 
 	case "music":
-		args, err := dungeonMusicArgs(strings.TrimSpace(body))
+		code, err := dungeonMusicCode(strings.TrimSpace(body))
 		if err != nil {
 			return err
 		}
-		return server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", args)
+		return server.SendRemoteExecute(c, accountID, c.RemoteAddr().String(), server.RemoteExec{Label: "dungeonmusic", Code: code})
 
 	case "completeDungeon":
 		return completeDungeonSite(c, accountID, ds)
@@ -208,16 +208,16 @@ func runDungeonTriggerAction(c *evenet.Conn, accountID int64, ds *destinyConn, t
 	}
 }
 
-// dungeonMusicArgs is OnRemoteExecute's argument tuple for a music trigger: the call a gate makes
-// for dunMusicUrl (accelerationGate.py), skipped for a pilot whose music is stopped or paused,
-// since PlayFile would turn it back on. Python 2.3 source, so its lines must end in LF.
-func dungeonMusicArgs(url string) (marshal.PyTuple, error) {
+// dungeonMusicCode is the client code for a music trigger: the call a gate makes for dunMusicUrl
+// (accelerationGate.py), skipped for a pilot whose music is stopped or paused, since PlayFile
+// would turn it back on. Python 2.3 source, so its lines must end in LF. The URL is both
+// pattern-checked and quoted, so authored text cannot become code.
+func dungeonMusicCode(url string) (string, error) {
 	if !evedb.ValidMusicURL(url) {
-		return marshal.PyTuple{}, fmt.Errorf("track %q is not a res:/ sound path", url)
+		return "", fmt.Errorf("track %q is not a res:/ sound path", url)
 	}
-	code := "if getattr(prefs, 'music', 'play') == 'play':\n" +
-		"    eve.LocalSvc('audio').PlayFile('" + url + "', 2500)\n"
-	return marshal.PyTuple{Items: []marshal.PyRep{marshal.PyString{Value: code}}}, nil
+	return "if getattr(prefs, 'music', 'play') == 'play':\n" +
+		"    eve.LocalSvc('audio').PlayFile(" + server.PyStringLiteral(url) + ", 2500)\n", nil
 }
 
 // dungeonChatSender picks the (ownerID, name, typeID) a localChat line speaks under. An authored

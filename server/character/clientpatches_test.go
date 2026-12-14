@@ -3,8 +3,6 @@ package character
 import (
 	"strings"
 	"testing"
-
-	"gurimoon/marshal"
 )
 
 func TestClientPatchesWellFormed(t *testing.T) {
@@ -33,13 +31,9 @@ func TestClientPatchesWellFormed(t *testing.T) {
 	}
 }
 
-func TestClientPatchArgs(t *testing.T) {
+func TestClientPatchCode(t *testing.T) {
 	p := clientPatch{name: "demo", source: "def _gm_demo():\n    return 1\n"}
-	args := clientPatchArgs(p)
-	if len(args.Items) != 1 {
-		t.Fatalf("args has %d items, want 1", len(args.Items))
-	}
-	code := args.Items[0].(marshal.PyString).Value
+	code := clientPatchCode(p)
 	if !strings.HasPrefix(code, clientPatchRunner) {
 		t.Error("code does not start with the runner")
 	}
@@ -73,5 +67,73 @@ func TestRegisterModuleClientPatch(t *testing.T) {
 	}
 	if len(moduleClientPatches) != 1 {
 		t.Errorf("have %d module patches, want 1", len(moduleClientPatches))
+	}
+}
+
+// TestClientPythonRiskyCalls: every piece of client Python in this repository uses only the
+// risky calls riskyAllowed lists for it.
+func TestClientPythonRiskyCalls(t *testing.T) {
+	sources := map[string]string{
+		"portraitfix": portraitFixSource,
+		"npcchatter":  npcChatterSource,
+	}
+	for _, p := range clientPatches {
+		sources[p.name] = p.source
+	}
+	for name, src := range sources {
+		if hits := unreviewedRisky(name, src); len(hits) > 0 {
+			t.Errorf("%s uses unreviewed risky calls %v: remove them, or review and add them to riskyAllowed", name, hits)
+		}
+	}
+	// Every exemption is still used, so a dropped call does not leave a stale allowance behind.
+	for name, allowed := range riskyAllowed {
+		src, ok := sources[name]
+		if !ok {
+			t.Errorf("riskyAllowed names %s, which is not a client Python source", name)
+			continue
+		}
+		have := map[string]bool{}
+		for _, h := range riskyPython(src) {
+			have[h] = true
+		}
+		for _, a := range allowed {
+			if !have[a] {
+				t.Errorf("riskyAllowed[%s] lists %q, which it no longer uses", name, a)
+			}
+		}
+	}
+}
+
+func TestRiskyPython(t *testing.T) {
+	cases := []struct {
+		src  string
+		want string // "" = no hits
+	}{
+		{"import subprocess\n", "subprocess"},
+		{"os.system('x')\n", "os.system"},
+		{"os.popen('x')\n", "os.popen"},
+		{"os.remove(p)\n", "os.remove"},
+		{"f = open(p, 'w')\n", "open("},
+		{"x = file(p)\n", "file("},
+		{"    exec src in ns\n", "exec"},
+		{"if 1: exec(src)\n", "exec"},
+		{"m = __import__('os')\n", "__import__"},
+		{"v = eval(s)\n", "eval("},
+		{"import urllib\n", "network module"},
+		{"import _winreg\n", "native module"},
+		{"# os.system('x') in a comment\n", ""},
+		{"d = {}  # cue file (no args)\n", ""},
+		{"s = '#'; os.system(s)\n", "os.system"},
+		{"s = \"it's #\"; open(p)\n", "open("},
+		{"wnd.open()\nself.Open(1)\n", ""},
+		{"doc = 'exec\\'d by the client'\n", ""},
+		{"t = blue.os.GetTime()\n", ""},
+		{"x.eval(1)\nself.compile(2)\n", ""},
+	}
+	for _, c := range cases {
+		got := strings.Join(riskyPython(c.src), ",")
+		if got != c.want {
+			t.Errorf("riskyPython(%q) = %q, want %q", c.src, got, c.want)
+		}
 	}
 }

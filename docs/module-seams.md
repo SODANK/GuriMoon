@@ -47,7 +47,7 @@ SetState or AddBalls anyway.
 
 | Seam | File | What it does |
 |---|---|---|
-| `RegisterModuleClientPatch(name, source)` | `clientpatches.go` | Adds a Python patch that is pushed through `OnRemoteExecute` at the character list, after the embedded `clientpatches/*.py`. |
+| `RegisterModuleClientPatch(name, source)` | `clientpatches.go` | Adds a Python patch that is pushed through `server.SendRemoteExecute` at the character list, after the embedded `clientpatches/*.py`. |
 
 The source follows the embedded patches' rules:
 
@@ -60,6 +60,15 @@ Overlays map only `.go` files, so a module keeps the Python in a Go raw string, 
 must not contain a backtick. server_settings `clientPatches.<name> = 0` stops the push for clients
 that log in afterwards, the same as for embedded patches. A refused registration (bad name,
 duplicate, no `_gm_<name>()`) is logged and returns false.
+
+A module patch runs on every player's machine, and a module is Go code compiled into the server,
+so only build in modules you trust. At startup the console lists any risky calls found in a
+module patch's source (file writes, process or network modules, `exec`/`eval`) for a reviewer to
+look at. Each login's `remote-exec` line in server.log names every patch sent, with a hash of its
+code.
+
+Do not send `OnRemoteExecute` yourself: `TestRemoteExecuteChokepoint` fails on any Go file, modules
+included, that names it outside `server/remoteexec.go`.
 
 ## ESP admin panel (`esp`)
 

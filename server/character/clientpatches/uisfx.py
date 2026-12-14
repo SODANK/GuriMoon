@@ -159,7 +159,7 @@ def _gm_uisfx():
                 whoCharID = who[2]
                 if type(whoCharID) not in (type(0), type(0L)):
                     whoCharID = whoCharID[0]
-                ch = self.channels.get(channelID)
+                ch = self.channels.get(channelID, None)
                 if whoCharID != eve.session.charid and ch is not None and getattr(ch.info, 'temporary', 0) and not self.IsBlocked(whoCharID):
                     _snd.Play2D(U + 'ChatTxt.wav', -1.0, key='chattxt', cooldown=1.5)
         except:

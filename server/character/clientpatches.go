@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	evedb "gurimoon/db"
-	"gurimoon/marshal"
-	evenet "gurimoon/net"
 	"gurimoon/server"
 )
 
@@ -18,6 +16,7 @@ import (
 // or a copy an older cmd/clientpatch installed into the client's script folder. server_settings
 // clientPatches.<name> = 0 stops pushing one to clients that log in afterwards; a client that
 // already has it keeps it until restarted. cmd/clientpatch deletes copies older versions installed.
+// remoteExec.enabled = 0 (server.SendRemoteExecute) stops them all.
 //
 //go:embed clientpatches/*.py
 var clientPatchFS embed.FS
@@ -104,15 +103,18 @@ func RegisterModuleClientPatch(name, source string) bool {
 			}
 		}
 	}
+	// A module is trusted code compiled into the server; the scan only points a reviewer at calls
+	// worth a look.
+	if hits := riskyPython(src); len(hits) > 0 {
+		log.Printf("client patches: module patch %s uses risky calls: %s", name, strings.Join(hits, ", "))
+	}
 	moduleClientPatches = append(moduleClientPatches, clientPatch{name: name, source: src})
 	return true
 }
 
-// clientPatchArgs is OnRemoteExecute's argument tuple for one patch: the runner, the patch source
-// and the call. One notification per patch, so a syntax error in one cannot stop the others.
-func clientPatchArgs(p clientPatch) marshal.PyTuple {
-	code := clientPatchRunner + "\n" + p.source + "\n_gmClientPatch('" + p.name + "', _gm_" + p.name + ")\n"
-	return marshal.PyTuple{Items: []marshal.PyRep{marshal.PyString{Value: code}}}
+// clientPatchCode is the code sent for one patch: the runner, the patch source and the call.
+func clientPatchCode(p clientPatch) string {
+	return clientPatchRunner + "\n" + p.source + "\n_gmClientPatch(" + server.PyStringLiteral(p.name) + ", _gm_" + p.name + ")\n"
 }
 
 // clientPatchEnabled reads server_settings clientPatches.<name>; anything but 0 is on.
@@ -121,18 +123,18 @@ func clientPatchEnabled(name string) bool {
 	return !ok || strings.TrimSpace(v) != "0"
 }
 
-// pushClientPatches sends every enabled patch. It runs before the character list answer, like
-// the portrait fix, so the patches are in place before the client enters the game.
-func pushClientPatches(c *evenet.Conn, addr string, accountID int64) {
+// clientPatchItems is every enabled patch for server.SendRemoteExecute, embedded ones first.
+// They go before the character list answer, like the portrait fix, so the patches are in place
+// before the client enters the game.
+func clientPatchItems() []server.RemoteExec {
+	var out []server.RemoteExec
 	for _, list := range [][]clientPatch{clientPatches, moduleClientPatches} {
 		for _, p := range list {
 			if !clientPatchEnabled(p.name) {
 				continue
 			}
-			if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", clientPatchArgs(p)); err != nil {
-				log.Printf("[%s] client patch %s: %v", addr, p.name, err)
-				return
-			}
+			out = append(out, server.RemoteExec{Label: p.name, Code: clientPatchCode(p)})
 		}
 	}
+	return out
 }

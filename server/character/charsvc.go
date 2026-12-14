@@ -665,9 +665,13 @@ func handleGetCharactersToSelect(ctx context.Context, c *evenet.Conn, addr strin
 		return server.SendCallException(c, pkt, accountID, nil)
 	}
 	log.Printf("[%s] → character.GetCharactersToSelect (accountID=%d)", addr, accountID)
-	pushPortraitFix(ctx, c, addr, accountID, sqldb)
-	pushNPCChatter(c, addr, accountID)
-	pushClientPatches(c, addr, accountID)
+	// Client Python before the answer, so the selection screen already runs with it.
+	items := portraitFixItems(ctx, addr, sqldb)
+	items = append(items, npcChatterItems()...)
+	items = append(items, clientPatchItems()...)
+	if err := server.SendRemoteExecute(c, accountID, addr, items...); err != nil {
+		log.Printf("[%s] %v", addr, err)
+	}
 	return server.SendCallRsp(c, pkt, accountID, result)
 }
 

@@ -1391,7 +1391,8 @@ func moduleAskPrice(powerUse, cpuUse float64) float64 {
 // SeedOreDemand inserts Seeder bids for ore and ice (category 25) at every station of an
 // NPC mining corporation (mainActivityID = 3), since crpnpccorporationtrades has no ore
 // demand. Price is basePrice * npcBuyFactor * the tier bid multiplier. Minerals (group 18)
-// are never bid for. See docs/db-notes.md#npc-market-seeding.
+// are never bid for. Range is station-only (-1), like every NPC bid: a seller must haul
+// the ore to the corporation's station. See docs/db-notes.md#npc-market-seeding.
 func SeedOreDemand(ctx context.Context, db *sql.DB) (int64, error) {
 	secExpr := "COALESCE(ms.security, 1.0)"
 	res, err := db.ExecContext(ctx, `
@@ -1400,7 +1401,7 @@ func SeedOreDemand(ctx context.Context, db *sql.DB) (int64, error) {
 		   volEntered, volRemaining, issued, orderState, minVolume, contraband,
 		   accountID, duration, isCorp, solarSystemID, escrow, jumps)
 		SELECT
-		  t.typeID, ?, s.regionID, s.stationID, 32767, 1,
+		  t.typeID, ?, s.regionID, s.stationID, -1, 1,
 		  GREATEST(0.01, ROUND(COALESCE(t.basePrice, 100) * ? * `+secCase(secExpr, mkt().secBidMul)+`, 2)),
 		  GREATEST(1, ROUND(IF(g.categoryID = 25, 500000, 200000) * `+secCase(secExpr, mkt().secVolMul)+`)),
 		  GREATEST(1, ROUND(IF(g.categoryID = 25, 500000, 200000) * `+secCase(secExpr, mkt().secVolMul)+`)),

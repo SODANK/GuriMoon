@@ -65,6 +65,7 @@ func BrokerStandingFactor(ctx context.Context, db rowQueryer, charID, stationID 
 
 // EnsureMarketOrdersSchema widens two seed columns: `range` must be signed
 // (rangeStation = -1) and `escrow` must hold ISK. Idempotent via information_schema.
+// It also forces every NPC bid to station range.
 func EnsureMarketOrdersSchema(ctx context.Context, db *sql.DB) error {
 	var rangeType, escrowType string
 	err := db.QueryRowContext(ctx, `
@@ -90,6 +91,17 @@ func EnsureMarketOrdersSchema(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("EnsureMarketOrdersSchema escrow: %w", err)
 		}
 		log.Printf("market_orders: widened escrow %s → double", escrowType)
+	}
+	// NPC bids are station-only: a seller must be docked at the NPC's station. Older
+	// SeedOreDemand runs wrote region-wide (32767) ore bids; pull any such row back in.
+	res, err := db.ExecContext(ctx,
+		"UPDATE market_orders SET `range` = ? WHERE bid = 1 AND `range` <> ? AND charID IN (?, ?, ?)",
+		rangeStation, rangeStation, SeederCharID, AdminSeederCharID, ResaleSeederCharID)
+	if err != nil {
+		return fmt.Errorf("EnsureMarketOrdersSchema npc bid range: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		log.Printf("market_orders: set %d NPC buy order(s) to station range", n)
 	}
 	return nil
 }
@@ -180,6 +192,10 @@ type PlaceOrderOutcome struct {
 	NewBalance     float64
 	BalanceChanged bool
 	ErrorMsg       string
+
+	// WalletOwnerID is whose wallet NewBalance belongs to: the caller, or their
+	// corporation for a corp order.
+	WalletOwnerID int64
 
 	// ErrorKey, when set, is the client's own message key (config.BulkData.messages)
 	// and ErrorArgs its %(name)s arguments; the market service raises it instead of
@@ -925,6 +941,7 @@ func placeBuyOrderOnce(ctx context.Context, db *sql.DB, charID, stationID, typeI
 	}
 	out.NewBalance = balance
 	out.BalanceChanged = true
+	out.WalletOwnerID = acct.OwnerID
 	return out, nil
 }
 
@@ -1420,6 +1437,7 @@ func placeSellOrderOnce(ctx context.Context, db *sql.DB, charID, stationID, type
 	}
 	out.NewBalance = balance
 	out.BalanceChanged = true
+	out.WalletOwnerID = acct.OwnerID
 	return out, nil
 }
 

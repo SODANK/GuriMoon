@@ -375,7 +375,7 @@ func handlePlaceCharOrder(ctx context.Context, c *evenet.Conn, addr string, cs *
 	}
 
 	if outcome.BalanceChanged {
-		sendBalanceUpdate(c, addr, accountID, charID, outcome.NewBalance)
+		server.PushCashBalance(c, accountID, outcome.WalletOwnerID, outcome.NewBalance)
 	}
 	// A sell empties the seller's hangar stacks and returns the unsold remainder;
 	// the client must be told or it refuses the next sell with "0 units available".

@@ -1,13 +1,10 @@
 package character
 
 import (
-	"log"
 	"strconv"
 	"strings"
 
 	evedb "gurimoon/db"
-	"gurimoon/marshal"
-	evenet "gurimoon/net"
 	"gurimoon/server"
 )
 
@@ -74,22 +71,19 @@ def _ecNPCChatter(pirate, police):
         inst.updateTimer.method = inst.Update
 `
 
-// pushNPCChatter sends the client the chatter group mapping as OnRemoteExecute. server_settings
+// npcChatterItems is the chatter group mapping for server.SendRemoteExecute. server_settings
 // audio.npcChatter = 0 turns it off for clients that log in afterwards.
-func pushNPCChatter(c *evenet.Conn, addr string, accountID int64) {
+func npcChatterItems() []server.RemoteExec {
 	if v, ok := evedb.CachedSetting("audio.npcChatter"); ok && strings.TrimSpace(v) == "0" {
-		return
+		return nil
 	}
-	if err := server.SendNotification(c, accountID, "OnRemoteExecute", "clientID", npcChatterArgs()); err != nil {
-		log.Printf("[%s] npc chatter: %v", addr, err)
-	}
+	return []server.RemoteExec{{Label: "npcchatter", Code: npcChatterCode()}}
 }
 
-// npcChatterArgs is OnRemoteExecute's argument tuple: the source plus a call with both group lists.
-func npcChatterArgs() marshal.PyTuple {
-	code := npcChatterSource + "_ecNPCChatter(" + pyIntList(npcChatterPirateGroups) + ", " +
+// npcChatterCode is the source plus a call with both group lists.
+func npcChatterCode() string {
+	return npcChatterSource + "_ecNPCChatter(" + pyIntList(npcChatterPirateGroups) + ", " +
 		pyIntList(npcChatterPoliceGroups) + ")\n"
-	return marshal.PyTuple{Items: []marshal.PyRep{marshal.PyString{Value: code}}}
 }
 
 func pyIntList(ids []int64) string {
