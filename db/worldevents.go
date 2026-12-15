@@ -1,7 +1,7 @@
 package db
 
 // World events: a read-only feed of things that happened in the world, for modules that observe
-// play without patching the paths that produce it (GMMordu's Network is the first reader). It is
+// play without patching the paths that produce it (Freelance Job is the first reader). It is
 // a bus because the producers live in files an overlay module may not patch and readers are
 // optional.
 //
@@ -164,6 +164,21 @@ type IndustryDeliveredEvent struct {
 	Abstract      bool
 }
 
+// MissionCompletedEvent: a pilot turned in an agent mission and it was marked completed (the
+// agent conversation's Complete action; a rolebot turns in through the same path). An admin's
+// forced completion does not emit.
+type MissionCompletedEvent struct {
+	At             time.Time
+	CharID         int64
+	AgentID        int64
+	AgentCorpID    int64
+	AgentFactionID int64 // 0 when the agent's corporation has none
+	Level          int
+	MissionID      int64
+	StationID      int64 // the agent's station
+	SolarSystemID  int64
+}
+
 // StargatePairChangedEvent: an admin built or removed a custom stargate pair, so the jump
 // graph changed. A module that caches routes rebuilds them (docs/stargates.md).
 type StargatePairChangedEvent struct {
@@ -174,6 +189,7 @@ type StargatePairChangedEvent struct {
 }
 
 func (StargatePairChangedEvent) worldEvent() {}
+func (MissionCompletedEvent) worldEvent()    {}
 
 func (NPCKilledEvent) worldEvent()          {}
 func (OreMinedEvent) worldEvent()           {}

@@ -5364,6 +5364,14 @@ func handleAgentDoAction(c *evenet.Conn, accountID int64, addr string, agentID, 
 
 		if err := evedb.CompleteMission(ctx, sqldb, mission.MissionID); err != nil {
 			log.Printf("[%s] DoAction Complete: %v", addr, err)
+		} else if evedb.WorldEventsWanted() {
+			// The world-event bus (db/worldevents.go): optional modules count turned-in missions.
+			factionID, _ := evedb.GetAgentCorpFactionID(ctx, sqldb, agent.CorporationID)
+			evedb.EmitWorldEvent(evedb.MissionCompletedEvent{
+				At: time.Now(), CharID: charID, AgentID: agentID, AgentCorpID: agent.CorporationID,
+				AgentFactionID: factionID, Level: agent.Level, MissionID: mission.MissionID,
+				StationID: agent.StationID, SolarSystemID: agent.SolarSystemID,
+			})
 		}
 		cleanupMissionDungeon(ctx, sqldb, mission.MissionID, addr)
 
