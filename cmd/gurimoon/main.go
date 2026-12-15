@@ -1583,6 +1583,14 @@ func main() {
 		log.Printf("[db] RepairChargeSingletons: fixed %d charges with singleton=1", n)
 	}
 
+	// Copies and researched originals are always singletons: a stack would lose their levels
+	// and runs.
+	if n, err := evedb.RepairBlueprintSingletons(context.Background(), sqldb); err != nil {
+		log.Printf("RepairBlueprintSingletons: %v (non-fatal)", err)
+	} else if n > 0 {
+		log.Printf("[db] RepairBlueprintSingletons: made %d blueprints single items again", n)
+	}
+
 	// Market background sweeps (order expiry, daily price snapshot) start after the session
 	// registry exists; see startMarketSweeps below.
 

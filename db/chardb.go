@@ -3771,6 +3771,10 @@ func SplitStackN(ctx context.Context, db *sql.DB, itemID, n int64) (int64, error
 	if err != nil {
 		return 0, fmt.Errorf("SplitStackN LastInsertId: %w", err)
 	}
+	// Units taken off a stack of blank blueprints need their own row to be read as prints.
+	if err := EnsureBlueprintRow(ctx, db, newID, typeID); err != nil {
+		return 0, err
+	}
 	return newID, nil
 }
 
@@ -3798,6 +3802,11 @@ func UnfitModuleToHangar(ctx context.Context, db *sql.DB, itemID, stationID int6
 		JOIN invTypes t ON t.typeID = e.typeID
 		JOIN invGroups g ON g.groupID = t.groupID
 		WHERE e.itemID = ?`, itemID).Scan(&keepAssembled)
+	// A blueprint copy or a researched original is one of a kind: packaged, it would merge with
+	// its neighbours and lose its levels or its runs (blueprintstack.go).
+	if !keepAssembled {
+		keepAssembled = isUniqueBlueprint(ctx, db, itemID)
+	}
 	q := `UPDATE entity SET locationID=?, flag=4, singleton=0 WHERE itemID=?`
 	if keepAssembled {
 		q = `UPDATE entity SET locationID=?, flag=4 WHERE itemID=?`
@@ -3929,11 +3938,14 @@ func MergeLandedStack(ctx context.Context, db *sql.DB, itemID int64) (*StackMerg
 	if GetItemAttrFloat(ctx, db, itemID, 3, 0) > 0 {
 		return nil, nil // worn: its damage belongs to this item alone
 	}
+	if isUniqueBlueprint(ctx, db, itemID) {
+		return nil, nil // a copy or a researched print: its levels and runs are its own
+	}
 	var keeperID, keeperQty int64
 	err = db.QueryRowContext(ctx,
 		`SELECT itemID, quantity FROM entity
 		  WHERE typeID = ? AND locationID = ? AND flag = ? AND ownerID = ?
-		    AND singleton = 0 AND itemID <> ?`+notWornSQL("entity")+`
+		    AND singleton = 0 AND itemID <> ?`+notWornSQL("entity")+notUniqueBlueprintSQL("entity")+`
 		  ORDER BY itemID LIMIT 1`,
 		er.TypeID, er.LocationID, er.Flag, er.OwnerID, itemID,
 	).Scan(&keeperID, &keeperQty)
@@ -3951,6 +3963,7 @@ func MergeLandedStack(ctx context.Context, db *sql.DB, itemID int64) (*StackMerg
 		`DELETE FROM entity WHERE itemID = ?`, itemID); err != nil {
 		return nil, fmt.Errorf("MergeLandedStack delete %d: %w", itemID, err)
 	}
+	dropBlueprintRow(ctx, db, er.CategoryID, itemID)
 	return &StackMergeResult{
 		KeptItemID:  keeperID,
 		OldQty:      keeperQty,
@@ -3981,7 +3994,7 @@ func StackAllItems(ctx context.Context, db *sql.DB, ownerID, locationID int64, f
 	        FROM entity e
 	        LEFT JOIN invTypes t ON t.typeID = e.typeID
 	        LEFT JOIN invGroups g ON g.groupID = t.groupID
-	       WHERE e.locationID = ? AND e.singleton = 0` + notWornSQL("e")
+	       WHERE e.locationID = ? AND e.singleton = 0` + notWornSQL("e") + notUniqueBlueprintSQL("e")
 	args := []any{locationID}
 	if ownerID > 0 {
 		q += ` AND e.ownerID = ?`
@@ -4050,6 +4063,7 @@ func StackAllItems(ctx context.Context, db *sql.DB, ownerID, locationID int64, f
 				`DELETE FROM entity WHERE itemID = ?`, did); err != nil {
 				return nil, fmt.Errorf("StackAllItems delete %d: %w", did, err)
 			}
+			dropBlueprintRow(ctx, db, keeper.CategoryID, did)
 		}
 
 		results = append(results, StackMergeResult{

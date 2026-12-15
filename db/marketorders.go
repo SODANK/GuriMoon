@@ -363,73 +363,65 @@ func typeInfo(ctx context.Context, tx *sql.Tx, typeID int64) (name string, group
 const categoryBlueprint = 9
 
 // deliverItem lands quantity units of typeID in the account's hangar and reports
-// the entity changes for the caller to push. Ordinary goods merge into an existing
-// packaged stack, as every other Add path does. Blueprints are one singleton item
-// each with its own invBlueprints row, which GetBlueprintAttributes requires.
+// the entity changes for the caller to push. Goods merge into an existing packaged
+// stack, as every other Add path does. A blueprint off the market is a blank original
+// and stacks the same way, but never into a copy, a researched print or one the
+// corporation locked down; EnsureBlueprintSingleton splits a unit off the stack when a
+// job is installed. A new stack of prints gets the invBlueprints row
+// GetBlueprintAttributes requires.
 func deliverItem(ctx context.Context, tx *sql.Tx, acct MarketAccount, typeID, quantity int64) ([]ItemDelta, error) {
 	typeName, groupID, categoryID := typeInfo(ctx, tx, typeID)
 	const flagHangar = 4
 
-	row := func(itemID, singleton, qty int64) *EntityRow {
+	row := func(itemID, qty int64) *EntityRow {
 		return &EntityRow{
 			ItemID: itemID, TypeID: typeID, OwnerID: acct.OwnerID,
 			LocationID: acct.HangarLoc, Flag: flagHangar, GroupID: groupID,
-			CategoryID: categoryID, Singleton: singleton, Quantity: qty,
+			CategoryID: categoryID, Quantity: qty,
 		}
 	}
 
-	if categoryID != categoryBlueprint {
-		// Merge into an existing packaged stack when there is one.
-		var stackID, stackQty int64
-		err := tx.QueryRowContext(ctx, `
-			SELECT itemID, quantity FROM entity
-			 WHERE ownerID = ? AND locationID = ? AND typeID = ? AND flag = ?
-			   AND singleton = 0
-			 ORDER BY itemID ASC LIMIT 1 FOR UPDATE`,
-			acct.OwnerID, acct.HangarLoc, typeID, flagHangar).Scan(&stackID, &stackQty)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("deliverItem stack lookup: %w", err)
-		}
-		if err == nil {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE entity SET quantity = quantity + ? WHERE itemID = ?`,
-				quantity, stackID); err != nil {
-				return nil, fmt.Errorf("deliverItem stack: %w", err)
-			}
-			return []ItemDelta{{Kind: ItemDeltaQty, Row: row(stackID, 0, stackQty+quantity), OldQty: stackQty}}, nil
-		}
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO entity
-			  (itemName, typeID, ownerID, locationID, flag, contraband, singleton, quantity, x, y, z, customInfo)
-			VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, NULL)`,
-			typeName, typeID, acct.OwnerID, acct.HangarLoc, flagHangar, quantity)
-		if err != nil {
-			return nil, fmt.Errorf("deliverItem: %w", err)
-		}
-		id, _ := res.LastInsertId()
-		return []ItemDelta{{Kind: ItemDeltaNew, Row: row(id, 0, quantity)}}, nil
+	printFilter := ""
+	if categoryID == categoryBlueprint {
+		printFilter = notUniqueBlueprintSQL("entity")
 	}
-
-	deltas := make([]ItemDelta, 0, quantity)
-	for i := int64(0); i < quantity; i++ {
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO entity
-			  (itemName, typeID, ownerID, locationID, flag, contraband, singleton, quantity, x, y, z, customInfo)
-			VALUES (?, ?, ?, ?, ?, 0, 1, 1, 0, 0, 0, NULL)`,
-			typeName, typeID, acct.OwnerID, acct.HangarLoc, flagHangar)
-		if err != nil {
-			return nil, fmt.Errorf("deliverItem: %w", err)
+	// Merge into an existing packaged stack when there is one.
+	var stackID, stackQty int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT itemID, quantity FROM entity
+		 WHERE ownerID = ? AND locationID = ? AND typeID = ? AND flag = ?
+		   AND singleton = 0`+printFilter+`
+		 ORDER BY itemID ASC LIMIT 1 FOR UPDATE`,
+		acct.OwnerID, acct.HangarLoc, typeID, flagHangar).Scan(&stackID, &stackQty)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("deliverItem stack lookup: %w", err)
+	}
+	if err == nil {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE entity SET quantity = quantity + ? WHERE itemID = ?`,
+			quantity, stackID); err != nil {
+			return nil, fmt.Errorf("deliverItem stack: %w", err)
 		}
-		id, _ := res.LastInsertId()
+		return []ItemDelta{{Kind: ItemDeltaQty, Row: row(stackID, stackQty+quantity), OldQty: stackQty}}, nil
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO entity
+		  (itemName, typeID, ownerID, locationID, flag, contraband, singleton, quantity, x, y, z, customInfo)
+		VALUES (?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, NULL)`,
+		typeName, typeID, acct.OwnerID, acct.HangarLoc, flagHangar, quantity)
+	if err != nil {
+		return nil, fmt.Errorf("deliverItem: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	if categoryID == categoryBlueprint {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT IGNORE INTO invBlueprints
 			  (blueprintID, materialLevel, productivityLevel, copy, licensedProductionRunsRemaining)
 			VALUES (?, 0, 0, 0, -1)`, id); err != nil {
 			return nil, fmt.Errorf("deliverItem blueprint row: %w", err)
 		}
-		deltas = append(deltas, ItemDelta{Kind: ItemDeltaNew, Row: row(id, 1, 1)})
 	}
-	return deltas, nil
+	return []ItemDelta{{Kind: ItemDeltaNew, Row: row(id, quantity)}}, nil
 }
 
 // deltaItemIDs lists the entity rows a delivery touched, newest last.
